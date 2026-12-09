@@ -27,6 +27,10 @@ export default defineConfig({
       firefoxUserPrefs: {
         'media.navigator.streams.fake': true,
         'media.navigator.permission.disabled': true,
+        // Only this disposable test profile talks to the loopback-only Compose SFU.
+        // With an mDNS-only host candidate Firefox cannot pair it with 127.0.0.1.
+        'media.peerconnection.ice.loopback': true,
+        'media.peerconnection.ice.obfuscate_host_addresses': false,
         'media.autoplay.default': 0,
       },
     } : {},

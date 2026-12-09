@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { meeting, password, result, test, testEmail } from './fixtures';
+import { meeting, password, removeTestAccount, result, test, testEmail } from './fixtures';
 
 async function assertWidth(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -16,7 +16,10 @@ test('Підготовка · гостьовий вхід із паролем т
     }
   });
   await page.setViewportSize({ width: 1280, height: 720 });
-  await page.goto(room.inviteUrl);
+  await page.goto('/');
+  await page.getByLabel('Код або посилання').fill(room.inviteUrl);
+  await page.getByRole('button', { name: 'Далі', exact: true }).click();
+  await expect(page).toHaveURL(room.inviteUrl);
   await page.getByLabel('Ваше ім’я').fill('Світлана');
   await page.getByLabel('Пароль зустрічі', { exact: true }).fill('wrong');
   const join = page.getByRole('button', { name: 'Приєднатися до конференції' });
@@ -34,7 +37,7 @@ test('Підготовка · гостьовий вхід із паролем т
   await assertWidth(page);
 });
 
-test('Кабінет · реєстрація, планування, повторний вхід і мобільний вигляд', async ({ page }) => {
+test('Кабінет · реєстрація, планування, повторний вхід і мобільний вигляд', async ({ page }, info) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   const email = testEmail();
   await page.goto('/');
@@ -76,6 +79,6 @@ test('Кабінет · реєстрація, планування, повтор
     if (!(await page.request.get('/api/users/me')).ok()) {
       await page.request.post('/api/auth/login', { data: { email, password } });
     }
-    await result(await page.request.delete('/api/users/me', { data: { password } }));
+    await removeTestAccount(page.request, info);
   }
 });

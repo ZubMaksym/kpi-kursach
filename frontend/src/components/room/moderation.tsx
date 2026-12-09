@@ -11,7 +11,7 @@ function MediaStatus({ enabled }: { enabled: boolean }) {
   return <span className={`pill ${enabled ? 'pill-green' : 'pill-red'}`}>{enabled ? 'Увімкнено' : 'Вимкнено'}</span>;
 }
 
-export function ModeratorPanel({ participants, self, isHost, locked, ready, send, onClose }: {
+export function ModeratorPanel({ participants, self, isHost, locked, ready, send, onClose, returnFocus }: {
   participants: Participant[];
   self: string;
   isHost: boolean;
@@ -19,6 +19,7 @@ export function ModeratorPanel({ participants, self, isHost, locked, ready, send
   ready: boolean;
   send: SendCommand;
   onClose: () => void;
+  returnFocus?: HTMLElement;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -41,7 +42,7 @@ export function ModeratorPanel({ participants, self, isHost, locked, ready, send
     }
   }
 
-  return <Modal title={isHost ? 'Панель керування учасниками' : 'Учасники зустрічі'} className="moderator-dialog" onClose={onClose}>
+  return <Modal title={isHost ? 'Панель керування учасниками' : 'Учасники зустрічі'} className="moderator-dialog" onClose={onClose} returnFocus={returnFocus}>
     <div className="form">
       <p className="muted" role="status">Учасників у мережі · {participants.length}</p>
       {isHost && <div className="actions">
@@ -61,16 +62,16 @@ export function ModeratorPanel({ participants, self, isHost, locked, ready, send
         </div>
       </div>}
     </div>
-    <div className="table-scroll stack-wrapper"><table className="data-table stack-table">
-      <thead><tr><th scope="col">Ім’я</th><th scope="col">Мікрофон</th><th scope="col">Камера</th>
-        {isHost && <th scope="col" className="row-actions">Дії адміністратора</th>}</tr></thead>
-      <tbody>{participants.map(member => <tr key={member.id}>
-        <td className="row-label"><span className="participant-name"><Avatar name={member.name} />
+    <ul className="participant-list" aria-label="Учасники">
+      {participants.map(member => <li key={member.id}>
+        <div className="participant-name"><Avatar name={member.name} />
           <span>{member.name}{member.id === self ? ' (Ви)' : ''}{member.isHost && <small>Організатор</small>}</span>
-        </span></td>
-        <td data-label="Мікрофон"><MediaStatus enabled={member.mic} /></td>
-        <td data-label="Камера"><MediaStatus enabled={member.camera} /></td>
-        {isHost && <td className="row-actions">{member.isHost ? '—' : <div className="actions actions-end">
+        </div>
+        <dl className="participant-media">
+          <div><dt>Мікрофон</dt><dd><MediaStatus enabled={member.mic} /></dd></div>
+          <div><dt>Камера</dt><dd><MediaStatus enabled={member.camera} /></dd></div>
+        </dl>
+        {isHost && !member.isHost && <div className="actions participant-actions">
           <button className="button button-outline button-small" disabled={disabled} onClick={() => member.mic
             ? void perform('moderation:mute', { id: member.id, source: 'mic' })
             : void perform('moderation:request-unmute', { id: member.id }, `Запит надіслано учаснику ${member.name}.`)}>
@@ -83,8 +84,8 @@ export function ModeratorPanel({ participants, self, isHost, locked, ready, send
           <button className="button button-danger-outline button-small" disabled={disabled} onClick={() => setConfirm(member)}>
             Видалити<span className="sr-only"> · {member.name}</span>
           </button>
-        </div>}</td>}
-      </tr>)}</tbody>
-    </table></div>
+        </div>}
+      </li>)}
+    </ul>
   </Modal>;
 }

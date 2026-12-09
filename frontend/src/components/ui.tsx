@@ -1,6 +1,10 @@
 import Link from 'next/link';
 import { AlertCircle, CheckCircle2, LoaderCircle, Video } from 'lucide-react';
 
+export function SkipLink() {
+  return <a href="#main" tabIndex={0} className="skip-link">До основного вмісту</a>;
+}
+
 export function Brand({ href = '/', light = false }: { href?: string; light?: boolean }) {
   return (
     <Link className={`brand${light ? ' brand-light' : ''}`} href={href} aria-label="VideoConfPro — головна">

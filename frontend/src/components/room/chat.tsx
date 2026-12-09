@@ -100,7 +100,7 @@ export function RoomChat({ admission, ready, messages, rememberMessage, send, on
       {!messages.length && <p className="hint">У чаті ще немає повідомлень.</p>}
       {messages.map(message => {
         const file = message.file;
-        return <article className="chat-message" key={message.id}>
+        return <article className="chat-message" data-own={message.senderId === admission.participant.id || undefined} key={message.id}>
           <header><strong>{message.senderId === admission.participant.id ? 'Ви' : message.senderName}</strong>
             <time dateTime={message.createdAt}>{displayTime(message.createdAt)}</time></header>
           {message.text && <p>{message.text}</p>}
@@ -121,7 +121,7 @@ export function RoomChat({ admission, ready, messages, rememberMessage, send, on
           }} disabled={!ready || uploading} />
         <button className="icon-button" type="button" aria-label="Прикріпити файл" title="Прикріпити файл до 10 МБ"
           onClick={() => fileInput.current?.click()} disabled={!ready || uploading}><Paperclip size={18} /></button>
-        <input className="input" name="message" placeholder="Напишіть повідомлення…" aria-label="Повідомлення" value={text}
+        <input className="input" name="message" placeholder="Повідомлення…" aria-label="Повідомлення" value={text}
           onChange={event => setText(event.target.value)} />
         <button className="button button-primary chat-send" type="submit" aria-label="Надіслати повідомлення"
           title="Надіслати повідомлення" disabled={!ready || sending || !text.trim()}><Send size={17} /></button>

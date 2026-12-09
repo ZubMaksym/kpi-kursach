@@ -68,12 +68,13 @@ export function Profile() {
     }
   }
 
-  return <>
-    <header className="page-header"><h1>Налаштування профілю</h1></header>
-    <section className="card section-card form-card">
+  return <div className="editor-layout profile-layout" data-enter>
+    <header className="editor-title"><h1>Налаштування профілю</h1>
       <div className="profile-details"><Avatar size="large" name={user.name} url={user.avatarUrl} />
         <div><h2>{user.name}</h2><p className="muted">{user.email}</p></div>
       </div>
+    </header>
+    <section className="section-card form-card">
       <Notice>{error}</Notice><Notice success>{status}</Notice>
       <form className="form" onSubmit={save}>
         <label className="field">Ім’я
@@ -93,10 +94,10 @@ export function Profile() {
           <Upload size={17} /> {savingAvatar ? 'Завантажуємо…' : 'Оновити аватар'}
         </button></div>
       </form>
-      <div className="actions"><button className="button button-danger-outline" onClick={() => setShowDelete(true)}>Видалити профіль</button></div>
+      <div className="actions profile-danger"><button className="button button-danger-outline" onClick={() => setShowDelete(true)}>Видалити профіль</button></div>
     </section>
     {showDelete && <DeleteProfileDialog onClose={() => setShowDelete(false)} />}
-  </>;
+  </div>;
 }
 
 function DeleteProfileDialog({ onClose }: { onClose: () => void }) {
@@ -119,7 +120,7 @@ function DeleteProfileDialog({ onClose }: { onClose: () => void }) {
   }
 
   return <Modal title="Видалити профіль?" onClose={() => { if (!busy) onClose(); }}>
-    <form className="form" onSubmit={submit}>
+    <form className="form" method="post" onSubmit={submit}>
       <p className="subtitle">Введіть пароль, щоб назавжди видалити обліковий запис.</p>
       <PasswordField value={password} onChange={setPassword} />
       <Notice>{error}</Notice>

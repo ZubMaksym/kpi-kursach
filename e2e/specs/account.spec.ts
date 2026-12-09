@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test';
-import { meeting, password, readTestMail, result, test, testEmail } from './fixtures';
+import { meeting, password, readTestMail, removeTestAccount, result, test, testEmail } from './fixtures';
 
-test('UC-1/2 · реєстрація, оновлення профілю й одноразове відновлення доступу', async ({ request, playwright }) => {
+test('UC-1/2 · реєстрація, оновлення профілю й одноразове відновлення доступу', async ({ request, playwright }, info) => {
   const email = testEmail();
   const register = (pwd: string) => request.post('/api/auth/register', {
     data: { name: 'Ірина', email, password: pwd },
@@ -38,7 +38,7 @@ test('UC-1/2 · реєстрація, оновлення профілю й од�
   } finally {
     const current = changed ? newPassword : password;
     await independent.post('/api/auth/login', { data: { email, password: current } });
-    await result(await independent.delete('/api/users/me', { data: { password: current } }));
+    await removeTestAccount(independent, info, current);
     await independent.dispose();
   }
 });

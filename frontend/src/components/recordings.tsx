@@ -41,10 +41,10 @@ export function Recordings() {
   }
 
   return <>
-    <header className="page-header"><div><h1>Записи</h1><p className="subtitle">Записи конференцій у цьому браузері</p></div></header>
-    <section className="card section-card">
+    <header className="page-header dashboard-heading" data-enter><div><h1>Записи</h1><p className="subtitle">Збережені в цьому браузері</p></div></header>
+    <section className="section-card meeting-section">
       <Notice>{error}</Notice>
-      {records?.length ? <div className="table-scroll stack-wrapper"><table className="data-table stack-table">
+      {records?.length ? <div className="table-scroll stack-wrapper"><table className="data-table stack-table recordings-table">
         <thead><tr><th scope="col">Конференція</th><th scope="col">Дата запису</th><th scope="col">Розмір</th><th scope="col" className="row-actions">Дії</th></tr></thead>
         <tbody>{records.map(record => <tr key={record.id}>
           <td className="row-label">{record.title}</td><td data-label="Дата запису">{displayDate(record.startedAt)}</td><td data-label="Розмір">{displayBytes(record.file.size)}</td>

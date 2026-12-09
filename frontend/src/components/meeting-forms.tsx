@@ -3,13 +3,14 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { CalendarPlus, Clipboard, Mail, Video } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { api, errorMessage, isUnauthorized, type CreatedRoom, type RoomInfo } from '@/lib/api';
 import { copyText, displayDate, roomPath } from '@/lib/presentation';
 import { Modal } from './forms';
 import { Notice } from './ui';
 
 function Invitation({ room, password }: { room: RoomInfo; password?: string }) {
+  const urlId = useId();
   const [email, setEmail] = useState('');
   const [includePassword, setIncludePassword] = useState(false);
   const [sending, setSending] = useState(false);
@@ -42,19 +43,19 @@ function Invitation({ room, password }: { room: RoomInfo; password?: string }) {
     }
   }
 
-  return <div className="form">
+  return <div className="form invite-form">
     <div className="field">
-      <label htmlFor="invite-url">Посилання для запрошення</label>
+      <label htmlFor={urlId}>Посилання для запрошення</label>
       <div className="invite-url">
-        <input id="invite-url" className="input" value={room.inviteUrl} readOnly onFocus={event => event.target.select()} />
+        <input id={urlId} className="input" value={room.inviteUrl} readOnly onFocus={event => event.target.select()} />
         <button className="button button-outline" type="button" onClick={() => void copyInvite()}><Clipboard size={17} /> Копіювати</button>
       </div>
       {copyStatus && <p className="hint" role="status">{copyStatus}</p>}
     </div>
-    {room.isHost && <form className="form" onSubmit={sendInvitation}>
+    {room.isHost && <form className="form invite-email" onSubmit={sendInvitation}>
       <label className="field">Електронна пошта учасника
         <input className="input" type="email" autoComplete="email" required maxLength={254} value={email}
-          onChange={event => setEmail(event.target.value)} placeholder="name@example.com" />
+          onChange={event => setEmail(event.target.value)} />
       </label>
       {password && <label className="check"><input type="checkbox" checked={includePassword}
         onChange={event => setIncludePassword(event.target.checked)} />Додати пароль до листа</label>}
@@ -66,8 +67,9 @@ function Invitation({ room, password }: { room: RoomInfo; password?: string }) {
   </div>;
 }
 
-export function InvitationDialog({ room, onClose }: { room: RoomInfo; onClose: () => void }) {
-  return <Modal title="Запросити учасників" onClose={onClose}>
+export function InvitationDialog({ room, onClose, returnFocus }: { room: RoomInfo; onClose: () => void; returnFocus?: HTMLElement }) {
+  return <Modal title="Запросити учасників" className="invite-dialog" onClose={onClose} returnFocus={returnFocus}>
+    <p className="invite-room-title">{room.title} <code className="room-id">{room.code}</code></p>
     <Invitation room={room} />
   </Modal>;
 }
@@ -110,14 +112,15 @@ export function MeetingForm({ scheduled }: { scheduled: boolean }) {
     }
   }
 
-  if (created) return <>
-    <header className="page-header"><div><h1>{scheduled ? 'Зустріч заплановано' : 'Зустріч створено'}</h1>
-      <p className="subtitle">{created.title}</p></div></header>
-    <section className="card section-card form-card">
+  if (created) return <div className="editor-layout" data-enter>
+    <header className="editor-title"><h1>{scheduled ? 'Зустріч заплановано' : 'Зустріч створено'}</h1>
+      <p className="editor-lead">{created.title}</p>
+    </header>
+    <section className="section-card form-card">
       <ul className="info-list">
-        <li><span>Код кімнати</span><strong>{created.code}</strong></li>
+        <li><span>Код кімнати</span><code className="room-id">{created.code}</code></li>
         {created.startsAt && <li><span>Початок</span><strong>{displayDate(created.startsAt)}</strong></li>}
-        {created.password && <li><span>Пароль</span><strong>{created.password}</strong></li>}
+        {created.password && <li><span>Пароль</span><code className="room-id">{created.password}</code></li>}
       </ul>
       {created.password && <p className="hint">Збережіть пароль. Він показується лише відразу після створення.</p>}
       {created.calendarStatus === 'synced' && <Notice success>Подію додано до календаря.</Notice>}
@@ -128,27 +131,27 @@ export function MeetingForm({ scheduled }: { scheduled: boolean }) {
         <Link className="button" href="/dashboard/meetings">Мої зустрічі</Link>
       </div>
     </section>
-  </>;
+  </div>;
 
-  return <>
-    <header className="page-header"><h1>{scheduled ? 'Планування нової зустрічі' : 'Створення швидкої зустрічі'}</h1></header>
-    <section className="card section-card form-card">
+  return <div className="editor-layout" data-enter>
+    <header className="editor-title"><h1>{scheduled ? 'Планування нової зустрічі' : 'Створення швидкої зустрічі'}</h1></header>
+    <section className="section-card form-card">
       <form className="form" onSubmit={create}>
         <label className="field">Назва конференції
           <input name="title" className="input" required maxLength={120} value={title}
-            onChange={event => setTitle(event.target.value)} placeholder="Наприклад, щотижнева нарада" />
+            onChange={event => setTitle(event.target.value)} />
         </label>
         {scheduled && <label className="field">Дата й час початку
           <input name="startsAt" className="input" type="datetime-local" required value={startsAt}
             onChange={event => setStartsAt(event.target.value)} />
-          <span className="hint">Час указано у часовому поясі вашого пристрою.</span>
+          <span className="hint">Використовується часовий пояс вашого пристрою.</span>
         </label>}
         <fieldset className="preferences">
           <legend>Налаштування безпеки</legend>
           <label className="check"><input name="generatePassword" type="checkbox" checked={generatePassword}
             onChange={event => setGeneratePassword(event.target.checked)} />Генерувати унікальний пароль</label>
           <label className="check"><input name="allowGuests" type="checkbox" checked={allowGuests}
-            onChange={event => setAllowGuests(event.target.checked)} />Дозволити вхід гостям без акаунту</label>
+            onChange={event => setAllowGuests(event.target.checked)} />Дозволити вхід гостям без акаунта</label>
         </fieldset>
         <Notice>{error}</Notice>
         <div className="actions">
@@ -159,5 +162,5 @@ export function MeetingForm({ scheduled }: { scheduled: boolean }) {
         </div>
       </form>
     </section>
-  </>;
+  </div>;
 }

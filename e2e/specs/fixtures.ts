@@ -21,6 +21,10 @@ async function provision(info: TestInfo, operation: () => Promise<APIResponse>) 
   return result(await operation());
 }
 
+export async function removeTestAccount(client: APIRequestContext, info: TestInfo, currentPassword = password) {
+  await provision(info, () => client.delete('/api/users/me', { data: { password: currentPassword } }));
+}
+
 export const test = base.extend<{ owner: APIRequestContext }>({
   owner: async ({ request }, use, info) => {
     const data = { email: testEmail(), name: 'Організатор', password };
@@ -28,7 +32,7 @@ export const test = base.extend<{ owner: APIRequestContext }>({
     try {
       await use(request);
     } finally {
-      await provision(info, () => request.delete('/api/users/me', { data: { password } }));
+      await removeTestAccount(request, info);
     }
   },
 });

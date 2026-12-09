@@ -2,19 +2,18 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowRight, KeyRound, LogIn, Video } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { ArrowRight, Hash, LogIn } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, errorMessage, passwordHint, validNewPassword } from '@/lib/api';
 import { extractRoomCode, roomPath } from '@/lib/presentation';
-import { Brand, Notice } from './ui';
+import { Brand, Notice, SkipLink } from './ui';
 import { PasswordField } from './forms';
-import { AuthIllustration } from './auth-illustration';
 
 type Mode = 'login' | 'register' | 'forgot' | 'reset';
 
 const headings: Record<Mode, string> = {
-  login: 'Платформа відеоконференції',
-  register: 'Платформа відеоконференції',
+  login: 'Вхід до кабінету',
+  register: 'Новий акаунт',
   forgot: 'Відновлення доступу',
   reset: 'Новий пароль',
 };
@@ -26,10 +25,45 @@ const actions: Record<Mode, string> = {
   reset: 'Зберегти пароль',
 };
 
-export function GuestShell({ children, top }: { children: React.ReactNode; top?: React.ReactNode }) {
-  return <div className="splash auth-page">
-    <header className="site-header"><Brand />{top}</header>
-    <main className="center-main">{children}</main>
+export function GuestShell({ children, top, gateway }: { children: React.ReactNode; top?: React.ReactNode; gateway?: boolean }) {
+  return <>
+    <header className={`site-header${gateway ? ' nav gateway-header' : ''}`}>
+      <div className="wrap site-header-inner"><SkipLink /><Brand />{top}</div>
+    </header>
+    <main id="main" tabIndex={-1} className={gateway ? 'gateway-main' : 'center-main'}>{children}</main>
+  </>;
+}
+
+function EntryIntro() {
+  const intro = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const root = intro.current;
+    const title = root?.querySelector<HTMLElement>('[data-moment]');
+    if (!root || !title) return;
+    const asset = '/assets/moments/moments.js';
+    let active = true;
+    let release: (() => void) | undefined;
+    void import(/* webpackIgnore: true */ /* turbopackIgnore: true */ asset).then(async kit => {
+      if (!active) return;
+      await kit.mount(title);
+      release = () => kit.unmountAll(root);
+      if (!active) release();
+    }).catch(() => {});
+    return () => {
+      active = false;
+      release?.();
+    };
+  }, []);
+
+  return <div className="access-intro hero__text" ref={intro}>
+    <h1 id="auth-title" data-moment="liquid-type" data-moment-opts='{"strength":0.34}'>
+      Відеозустрічі <span>у браузері</span>
+    </h1>
+    <p className="access-lead hero__lead">До 15 учасників у кімнаті.</p>
+    <div className="guest-console">
+      <p id="guest-entry-title" className="guest-entry-title">Гостьовий вхід</p>
+      <RoomCodeForm compact />
+    </div>
   </div>;
 }
 
@@ -92,53 +126,66 @@ export function AuthScreen({ mode, token, returnTo }: { mode: Mode; token?: stri
     }
   }
 
-  const Icon = accountEntry ? Video : KeyRound;
   const missingToken = mode === 'reset' && !token;
+  const form = <>
+    {missingToken && <Notice>Посилання неповне. Запитайте новий лист для відновлення.</Notice>}
+    {status && <Notice success>{status}</Notice>}
+    {!status && !missingToken && <form className="form" method="post" onSubmit={submit} aria-busy={busy} aria-labelledby="account-title">
+      {mode === 'register' && <label className="field">Ім’я
+        <input name="name" className="input" autoComplete="name" maxLength={60} required value={name}
+          onChange={event => setName(event.target.value)} />
+      </label>}
+      {mode !== 'reset' && <label className="field">Електронна пошта
+        <input name="email" className="input" type="email" inputMode="email" autoComplete="email" maxLength={254} required
+          value={email} onChange={event => setEmail(event.target.value)} />
+      </label>}
+      {mode !== 'forgot' && <PasswordField value={password} onChange={value => {
+        setPassword(value);
+        setPasswordInvalid(false);
+      }} label={mode === 'reset' ? 'Новий пароль' : 'Пароль'} hint={newPassword ? passwordHint : undefined}
+        invalid={passwordInvalid} autoComplete={newPassword ? 'new-password' : 'current-password'} />}
+      <Notice>{error}</Notice>
+      <button type="submit" className="button button-primary" disabled={busy}>
+        {busy ? 'Зачекайте…' : actions[mode]} {!busy && <ArrowRight size={18} />}
+      </button>
+    </form>}
+  </>;
 
-  return <GuestShell top={<Link className="button button-outline guest-link" href="/join">Приєднатися<span className="guest-link-detail">до зустрічі</span> <ArrowRight size={17} /></Link>}>
-    <div className={accountEntry ? 'auth-layout' : 'auth-single'}>
-    {accountEntry && <div className="auth-hero">
-      <h1 id="auth-title">Платформа<br />відеоконференції</h1>
-      <AuthIllustration />
-    </div>}
-    <section className={`card center-card auth-card${accountEntry ? ' auth-entry-card' : ''}`} aria-labelledby="auth-title">
-      {!accountEntry && <><div className="auth-icon"><Icon size={26} /></div><h1 id="auth-title">{headings[mode]}</h1></>}
-      {accountEntry && <nav className="tabs" aria-label="Обліковий запис">
-        <Link href={`/${authQuery}`} aria-current={mode === 'login' ? 'page' : undefined}>Вхід</Link>
-        <Link href={`/register${authQuery}`} aria-current={mode === 'register' ? 'page' : undefined}>Реєстрація</Link>
-      </nav>}
-      {mode === 'forgot' && <p className="subtitle">Введіть електронну пошту вашого акаунта.</p>}
-      {missingToken && <div className="auth-foot"><Notice>Посилання неповне. Запитайте новий лист для відновлення.</Notice></div>}
-      {status && <div className="auth-foot"><Notice success>{status}</Notice></div>}
-      {!status && !missingToken && <form className="form" onSubmit={submit} aria-busy={busy}>
-        {mode === 'register' && <label className="field">Ім’я
-          <input name="name" className="input" autoComplete="name" maxLength={60} required value={name}
-            onChange={event => setName(event.target.value)} />
-        </label>}
-        {mode !== 'reset' && <label className="field">Електронна пошта
-          <input name="email" className="input" type="email" autoComplete="email" maxLength={254} required
-            placeholder="name@example.com" value={email} onChange={event => setEmail(event.target.value)} />
-        </label>}
-        {mode !== 'forgot' && <PasswordField value={password} onChange={value => {
-          setPassword(value);
-          setPasswordInvalid(false);
-        }} label={mode === 'reset' ? 'Новий пароль' : 'Пароль'} hint={newPassword ? passwordHint : undefined}
-          invalid={passwordInvalid} autoComplete={newPassword ? 'new-password' : 'current-password'} />}
-        <Notice>{error}</Notice>
-        <button type="submit" className="button button-primary" disabled={busy}>
-          {busy ? 'Зачекайте…' : actions[mode]} {!busy && <ArrowRight size={17} />}
-        </button>
-      </form>}
-      {mode === 'login' && <div className="auth-foot"><Link href="/forgot-password">Забули пароль?</Link></div>}
-      {(mode === 'forgot' || mode === 'reset') && <div className="auth-foot">
-        <Link href={missingToken ? '/forgot-password' : '/'}>{missingToken ? 'Запитати нове посилання' : 'Повернутися до входу'}</Link>
-      </div>}
+  if (accountEntry) return <GuestShell gateway top={<>
+    <a className="gateway-join-desktop text-link" href="#room-code">Вхід за кодом <ArrowRight size={17} /></a>
+    <Link className="gateway-join text-link" href="/join">Вхід за кодом <ArrowRight size={17} /></Link>
+  </>}>
+    <section className="hero access-screen" data-enter aria-labelledby="auth-title">
+      <div className="wrap">
+        <div className="hero-text access-layout">
+          <EntryIntro />
+          <div className="access-account hero__media">
+            <p id="account-title" className="access-title">{headings[mode]}</p>
+            <nav className="tabs" aria-label="Обліковий запис">
+              <Link href={`/${authQuery}`} aria-current={mode === 'login' ? 'page' : undefined}>Вхід</Link>
+              <Link href={`/register${authQuery}`} aria-current={mode === 'register' ? 'page' : undefined}>Реєстрація</Link>
+            </nav>
+            {form}
+            {mode === 'login' && <Link href="/forgot-password" className="auth-foot">Забули пароль?</Link>}
+          </div>
+        </div>
+      </div>
     </section>
-    </div>
+  </GuestShell>;
+
+  return <GuestShell top={<Link className="text-link" href="/join">Вхід за кодом <ArrowRight size={17} /></Link>}>
+    <section className="center-card form narrow-flow" data-enter>
+      <h1 id="account-title">{headings[mode]}</h1>
+      {mode === 'forgot' && <p className="muted">Введіть електронну пошту вашого акаунта.</p>}
+      {form}
+      <Link className="auth-foot" href={missingToken ? '/forgot-password' : '/'}>
+        {missingToken ? 'Запитати нове посилання' : 'Повернутися до входу'}
+      </Link>
+    </section>
   </GuestShell>;
 }
 
-export function JoinForm() {
+function RoomCodeForm({ compact }: { compact?: boolean }) {
   const router = useRouter();
   const [entry, setEntry] = useState('');
   const [error, setError] = useState('');
@@ -153,19 +200,25 @@ export function JoinForm() {
     router.push(roomPath(code));
   }
 
-  return <GuestShell top={<Link href="/" className="button button-outline"><LogIn size={17} /> Увійти</Link>}>
-    <section className="card center-card auth-card">
-      <div className="auth-icon"><Video size={26} /></div>
-      <h1>Приєднатися до зустрічі</h1>
-      <form className="form" onSubmit={submit}>
-        <label className="field">Код або посилання
-          <input className="input" name="room" placeholder="Вставте код або посилання" autoComplete="off"
-            spellCheck={false} required value={entry} aria-invalid={Boolean(error)}
-            onChange={event => { setEntry(event.target.value); setError(''); }} />
-        </label>
-        <Notice>{error}</Notice>
-        <button className="button button-primary">Далі <ArrowRight size={17} /></button>
-      </form>
+  return <form className={`form${compact ? ' compact-code' : ''}`} method="post" onSubmit={submit}
+    aria-labelledby={compact ? 'guest-entry-title' : 'join-title'}>
+    <label className="field">Код або посилання
+      <span className="input-with-icon">
+        <Hash size={18} aria-hidden="true" />
+        <input id={compact ? 'room-code' : undefined} className="input" name="room" autoComplete="off" spellCheck={false} required value={entry}
+          aria-invalid={Boolean(error)} onChange={event => { setEntry(event.target.value); setError(''); }} />
+      </span>
+    </label>
+    <button className={`button ${compact ? 'button-guest' : 'button-primary'}`}>Далі <ArrowRight size={18} /></button>
+    <Notice>{error}</Notice>
+  </form>;
+}
+
+export function JoinForm() {
+  return <GuestShell top={<Link href="/" className="text-link"><LogIn size={17} /> Увійти</Link>}>
+    <section className="center-card narrow-flow" data-enter>
+      <h1 id="join-title">Приєднатися до зустрічі</h1>
+      <RoomCodeForm />
     </section>
   </GuestShell>;
 }

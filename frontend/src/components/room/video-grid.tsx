@@ -36,7 +36,7 @@ export function VideoGrid({ members }: { members: MediaMember[] }) {
       <TrackVideo track={member.screen} mirrored={false} />
       <div className="tile-label"><MonitorUp size={16} /><span>Демонстрація екрана · {member.name}</span></div>
     </div>)}
-    {cameras.map(member => <div className={`tile${member.speaking ? ' tile-speaker' : ''}`} key={member.id}>
+    {cameras.map(member => <div className={`tile${member.speaking ? ' tile-speaker' : ''}`} data-camera={member.camera ? 'on' : 'off'} key={member.id}>
       {member.camera ? <TrackVideo track={member.camera} mirrored={member.local} /> : <Avatar name={member.name} size="tile" />}
       <div className="tile-label">
         {!member.mic && <><MicOff size={15} /><span className="sr-only">Мікрофон вимкнено</span></>}

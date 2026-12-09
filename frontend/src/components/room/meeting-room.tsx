@@ -5,13 +5,13 @@ import {
   Settings2, Square, UsersRound,
 } from 'lucide-react';
 import { ConnectionState } from 'livekit-client';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { errorMessage, type Admission } from '@/lib/api';
 import { displayDuration } from '@/lib/presentation';
 import { downloadRecording } from '@/lib/recordings';
 import { InvitationDialog } from '@/components/meeting-forms';
 import { Modal } from '@/components/forms';
-import { Loading, Notice } from '@/components/ui';
+import { Loading, Notice, SkipLink } from '@/components/ui';
 import { RoomChat } from './chat';
 import { DeviceFields, useDevices, type MediaPreferences } from './devices';
 import { ModeratorPanel } from './moderation';
@@ -22,16 +22,19 @@ import { TrackAudio, VideoGrid } from './video-grid';
 
 type Panel = 'settings' | 'participants' | 'leave' | 'invite' | 'record';
 
-function Control({ text, children, onClick, pressed, inactive, disabled }: {
+function Control({ text, label, children, onClick, pressed, inactive, disabled }: {
   text: string;
+  label?: string;
   children: ReactNode;
-  onClick: () => void;
+  onClick: (event: MouseEvent<HTMLButtonElement>) => void;
   pressed?: boolean;
   inactive?: boolean;
   disabled?: boolean;
 }) {
-  return <button type="button" className={`icon-button${inactive ? ' control-muted' : ''}`} aria-label={text}
-    title={text} aria-pressed={pressed} onClick={onClick} disabled={disabled}>{children}</button>;
+  return <button type="button" className={`room-control${inactive ? ' control-muted' : ''}`} aria-label={text}
+    title={text} aria-pressed={pressed} onClick={onClick} disabled={disabled}>
+    {children}{label && <span className="control-label">{label}</span>}
+  </button>;
 }
 
 function Duration() {
@@ -53,6 +56,7 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
   const { room, participant } = admission;
   const host = participant.isHost;
   const [panel, setPanel] = useState<Panel | null>(null);
+  const [panelTrigger, setPanelTrigger] = useState<HTMLButtonElement>();
   const [chatOpen, setChatOpen] = useState(() => typeof window !== 'undefined' && window.matchMedia('(min-width: 701px)').matches);
   const [unmuteRequest, setUnmuteRequest] = useState(false);
   const [mediaStatus, setMediaStatus] = useState('');
@@ -132,14 +136,23 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
 
   function toggleChat() { setChatOpen(open => !open); }
 
-  return <main className="room-shell">
+  function openPanel(name: Panel, trigger: HTMLButtonElement) {
+    setPanelTrigger(trigger);
+    setPanel(name);
+  }
+
+  return <main id="main" tabIndex={-1} className="room-shell">
     <header className="room-header">
-      <div className="room-meta">
-        <span className={`live-dot${connected && signal.ready ? '' : ' live-dot-off'}`} aria-hidden="true" />
-        <span>{connected && signal.ready ? 'Наживо' : 'Підключення'}</span><span className="room-code">{room.code}</span>
+      <SkipLink />
+      <div className="room-heading">
+        <h1>{room.title}</h1>
+        <span className="room-code">{room.code}</span>
       </div>
-      <h1>{room.title}</h1>
-      <div className="room-meta">{(signal.recording || local.state === 'recording') &&
+      <div className="room-meta">
+        <span className="room-connection"><span className={`live-dot${connected && signal.ready ? '' : ' live-dot-off'}`} aria-hidden="true" />
+          <span>{connected && signal.ready ? 'Наживо' : 'Підключення'}</span>
+        </span>
+        {(signal.recording || local.state === 'recording') &&
         <span className="recording-badge" role="status"><Circle size={11} fill="currentColor" /> Триває запис</span>}
         {connected && <Duration />}
       </div>
@@ -169,37 +182,43 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
     </div>
 
     <footer className="room-controls" aria-label="Керування конференцією">
-      <Control text={live.mic ? 'Вимкнути мікрофон' : 'Увімкнути мікрофон'} pressed={live.mic} inactive={!live.mic}
+      <div className="room-controls-media">
+      <Control label="Мікрофон" text={live.mic ? 'Вимкнути мікрофон' : 'Увімкнути мікрофон'} pressed={live.mic} inactive={!live.mic}
         disabled={controlsDisabled} onClick={toggleMic}>{live.mic ? <Mic size={20} /> : <MicOff size={20} />}</Control>
-      <Control text={live.sharing ? 'Камеру вимкнено під час демонстрації екрана' : live.camera ? 'Вимкнути камеру' : 'Увімкнути камеру'}
+      <Control label="Камера" text={live.sharing ? 'Камеру вимкнено під час демонстрації екрана' : live.camera ? 'Вимкнути камеру' : 'Увімкнути камеру'}
         pressed={live.camera} inactive={!live.camera} disabled={controlsDisabled || live.sharing} onClick={() => {
           setMediaStatus('');
           void live.setEnabled('camera', !live.camera);
         }}>{live.camera ? <Camera size={20} /> : <CameraOff size={20} />}</Control>
-      <Control text={live.sharing ? 'Зупинити демонстрацію екрана' : 'Демонструвати екран'} pressed={live.sharing}
+      <Control label="Екран" text={live.sharing ? 'Зупинити демонстрацію екрана' : 'Демонструвати екран'} pressed={live.sharing}
         disabled={controlsDisabled} onClick={() => void live.setEnabled('screen', !live.sharing)}><MonitorUp size={20} /></Control>
-      <Control text="Налаштування пристроїв" onClick={() => { void deviceList.refresh(); setPanel('settings'); }}><Settings2 size={20} /></Control>
-      <Control text={chatOpen ? 'Сховати чат кімнати' : 'Відкрити чат кімнати'} pressed={chatOpen} onClick={toggleChat}><MessageSquare size={20} /></Control>
-      <Control text={host ? 'Панель керування учасниками' : 'Учасники зустрічі'} onClick={() => setPanel('participants')}><UsersRound size={20} /></Control>
-      <Control text="Запросити учасників" onClick={() => setPanel('invite')}><Link2 size={20} /></Control>
+      <Control text="Налаштування пристроїв" onClick={event => { void deviceList.refresh(); openPanel('settings', event.currentTarget); }}><Settings2 size={20} /></Control>
+      </div>
+      <div className="room-controls-social">
+      <Control label="Чат" text={chatOpen ? 'Сховати чат кімнати' : 'Відкрити чат кімнати'} pressed={chatOpen} onClick={toggleChat}><MessageSquare size={20} /></Control>
+      <Control label="Учасники" text={host ? 'Панель керування учасниками' : 'Учасники зустрічі'} onClick={event => openPanel('participants', event.currentTarget)}><UsersRound size={20} /></Control>
+      <Control text="Запросити учасників" onClick={event => openPanel('invite', event.currentTarget)}><Link2 size={20} /></Control>
       {host && owner && <Control text={local.state === 'recording' ? 'Зупинити запис' : 'Розпочати запис'}
         pressed={local.state === 'recording'} disabled={local.state === 'starting' || local.state === 'saving' || !connected || !signal.ready}
-        onClick={() => local.state === 'recording' ? local.stop() : setPanel('record')}>
+        onClick={event => local.state === 'recording' ? local.stop() : openPanel('record', event.currentTarget)}>
         {local.state === 'recording' ? <Square size={19} fill="currentColor" /> : <Circle size={19} />}
       </Control>}
-      <button className="button button-danger" onClick={() => host ? setPanel('leave') : leave()}><DoorOpen size={18} /> Покинути зустріч</button>
+      </div>
+      <button className="button button-danger room-leave" aria-label="Покинути зустріч" onClick={event => host ? openPanel('leave', event.currentTarget) : leave()}>
+        <DoorOpen size={19} /><span className="leave-full">Покинути зустріч</span><span className="leave-short" aria-hidden="true">Вийти</span>
+      </button>
     </footer>
 
-    {panel === 'settings' && <Modal title="Налаштування пристроїв" onClose={() => setPanel(null)}>
+    {panel === 'settings' && <Modal title="Налаштування пристроїв" returnFocus={panelTrigger} onClose={() => setPanel(null)}>
       <div className="form">
         <DeviceFields devices={deviceList.devices} values={live.devices} onChange={(kind, value) => void live.changeDevice(kind, value)} disabled={controlsDisabled} />
         <Notice>{live.error}</Notice>
       </div>
     </Modal>}
     {panel === 'participants' && <ModeratorPanel participants={signal.participants} self={participant.id} isHost={host}
-      locked={signal.locked} ready={signal.ready} send={signal.send} onClose={() => setPanel(null)} />}
-    {panel === 'invite' && <InvitationDialog room={room} onClose={() => setPanel(null)} />}
-    {panel === 'leave' && <Modal title="Покинути зустріч?" onClose={() => { if (!ending) setPanel(null); }}>
+      locked={signal.locked} ready={signal.ready} send={signal.send} returnFocus={panelTrigger} onClose={() => setPanel(null)} />}
+    {panel === 'invite' && <InvitationDialog room={room} returnFocus={panelTrigger} onClose={() => setPanel(null)} />}
+    {panel === 'leave' && <Modal title="Покинути зустріч?" returnFocus={panelTrigger} onClose={() => { if (!ending) setPanel(null); }}>
       <div className="form">
         <Notice>{error}</Notice>
         <div className="actions">
@@ -210,7 +229,7 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
         </div>
       </div>
     </Modal>}
-    {panel === 'record' && <Modal title="Розпочати запис конференції?" onClose={() => setPanel(null)}>
+    {panel === 'record' && <Modal title="Розпочати запис конференції?" returnFocus={panelTrigger} onClose={() => setPanel(null)}>
       <div className="form">
         <p className="muted">Учасники бачитимуть індикатор запису. Відео зі звуком збережеться у вашому браузері.</p>
         <div className="actions actions-end">
