@@ -1,0 +1,8 @@
+node_modules/
+dist/
+src/generated/
+.env
+logs/
+*.log
+coverage/
+.test-runtime/

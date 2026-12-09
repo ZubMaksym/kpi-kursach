@@ -1,0 +1,2 @@
+# Цей файл вказує провайдер міграцій Prisma.
+provider = "postgresql"

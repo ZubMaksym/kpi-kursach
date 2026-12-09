@@ -1,0 +1,5 @@
+packages: []
+minimumReleaseAgeExclude:
+  - ws@8.23.2
+overrides:
+  'engine.io-client>ws': 8.23.2

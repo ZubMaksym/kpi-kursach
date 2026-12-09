@@ -1,0 +1,19 @@
+# Private development data
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.log
+*.docx
+*.pdf
+*.zip
+*.tsbuildinfo
+node_modules/
+.next/
+dist/
+coverage/
+test-results/
+playwright-report/
+.idea/
+.DS_Store

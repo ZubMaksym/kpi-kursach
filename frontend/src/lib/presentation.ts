@@ -1,0 +1,46 @@
+const dateFormat = new Intl.DateTimeFormat('uk-UA', { dateStyle: 'medium', timeStyle: 'short' });
+const timeFormat = new Intl.DateTimeFormat('uk-UA', { hour: '2-digit', minute: '2-digit' });
+
+export function displayDate(date: string) {
+  return dateFormat.format(new Date(date));
+}
+
+export function displayTime(date: string) {
+  return timeFormat.format(new Date(date));
+}
+
+export function displayBytes(size: number) {
+  if (size < 1024) return `${size} Б`;
+  if (size < 1024 ** 2) return `${Math.round(size / 1024)} КБ`;
+  return `${(size / 1024 ** 2).toLocaleString('uk-UA', { maximumFractionDigits: 1 })} МБ`;
+}
+
+export function displayDuration(seconds: number) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  return [hours, minutes, seconds % 60].map(value => String(value).padStart(2, '0')).join(':');
+}
+
+export function roomPath(code: string) {
+  return `/rooms/${encodeURIComponent(code)}`;
+}
+
+export function extractRoomCode(input: string) {
+  const value = input.trim();
+  const path = value.match(/^(?:https?:\/\/[^/]+)?\/rooms\/([^/?#]+)\/?(?:[?#].*)?$/iu);
+  const code = (path?.[1] ?? value).toLowerCase();
+  return /^[a-z0-9][a-z0-9-]{2,63}$/u.test(code) ? code : null;
+}
+
+export async function copyText(value: string) {
+  await navigator.clipboard.writeText(value);
+}
+
+export function explainMediaError(error: unknown) {
+  if (error instanceof DOMException) {
+    if (error.name === 'NotAllowedError') return 'Браузер не надав доступ до пристрою. Перевірте дозволи сайту.';
+    if (error.name === 'NotFoundError' || error.name === 'OverconstrainedError') return 'Потрібний пристрій не знайдено.';
+    if (error.name === 'NotReadableError') return 'Не вдалося зчитати пристрій. Можливо, його використовує інша програма.';
+  }
+  return 'Не вдалося ввімкнути пристрій. Перевірте налаштування або продовжте без нього.';
+}

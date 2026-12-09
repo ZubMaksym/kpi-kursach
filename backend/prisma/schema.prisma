@@ -1,0 +1,108 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "cjs"
+  importFileExtension = ""
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id            String          @id @default(uuid()) @db.Uuid
+  email         String          @unique @db.VarChar(254)
+  passwordHash  String
+  name          String          @db.VarChar(80)
+  avatar        Bytes?
+  avatarVersion String?         @db.Uuid
+  updatedAt     DateTime        @updatedAt
+  createdAt     DateTime        @default(now())
+  sessions      Session[]
+  resets        PasswordReset[]
+  rooms         Room[]
+  memberships   RoomMember[]
+}
+
+model Session {
+  id        String       @id @default(uuid()) @db.Uuid
+  userId    String       @db.Uuid
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  members   RoomMember[]
+
+  @@index([userId, expiresAt])
+}
+
+model PasswordReset {
+  digest    String    @id @db.Char(64)
+  userId    String    @db.Uuid
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  usedAt    DateTime?
+
+  @@index([userId, expiresAt])
+}
+
+model Room {
+  id              String        @id @default(uuid()) @db.Uuid
+  code            String        @unique @db.VarChar(32)
+  title           String        @db.VarChar(120)
+  ownerId         String        @db.Uuid
+  owner           User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  allowGuests     Boolean
+  passwordHash    String?
+  locked          Boolean       @default(false)
+  recording       Boolean       @default(false)
+  calendarStatus  String        @default("disabled")
+  calendarEventId String?
+  scheduledAt     DateTime?
+  endedAt         DateTime?
+  createdAt       DateTime      @default(now())
+  members         RoomMember[]
+  messages        ChatMessage[]
+  bans            RoomBan[]
+
+  @@index([ownerId, scheduledAt])
+}
+
+model RoomMember {
+  id          String        @id @default(uuid()) @db.Uuid
+  roomId      String        @db.Uuid
+  room        Room          @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  principal   String
+  userId      String?       @db.Uuid
+  user        User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  sessionId   String?       @db.Uuid
+  session     Session?      @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  displayName String        @db.VarChar(80)
+  joinedAt    DateTime      @default(now())
+  messages    ChatMessage[]
+
+  @@unique([roomId, principal])
+  @@index([userId, joinedAt])
+}
+
+model RoomBan {
+  roomId    String @db.Uuid
+  principal String
+  room      Room   @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@id([roomId, principal])
+}
+
+model ChatMessage {
+  id         String     @id @default(uuid()) @db.Uuid
+  roomId     String     @db.Uuid
+  room       Room       @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  memberId   String     @db.Uuid
+  member     RoomMember @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  senderName String     @db.VarChar(80)
+  body       String?    @db.VarChar(2000)
+  fileName   String?    @db.VarChar(180)
+  fileSize   Int?
+  fileBytes  Bytes?
+  createdAt  DateTime   @default(now())
+
+  @@index([roomId, createdAt, id])
+}

@@ -1,0 +1,51 @@
+import { expect, test as base, type APIRequestContext, type APIResponse, type TestInfo } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+
+export const password = 'Local-Test-840';
+export function testEmail() { return `test-${randomUUID()}@example.test`; }
+
+export async function result(response: APIResponse) {
+  expect(response.ok(), `${response.status()} ${new URL(response.url()).pathname}`).toBeTruthy();
+  return response.json();
+}
+
+// Respect production limits during setup and teardown. Do not replay ambiguous failures.
+async function provision(info: TestInfo, operation: () => Promise<APIResponse>) {
+  const response = await operation();
+  if (response.status() !== 429) return result(response);
+  const seconds = Number(response.headers()['retry-after'] ?? 60);
+  if (!Number.isFinite(seconds) || seconds < 0 || seconds > 60) return result(response);
+  info.setTimeout(info.timeout + 65_000);
+  await delay((seconds + 1) * 1000);
+  return result(await operation());
+}
+
+export const test = base.extend<{ owner: APIRequestContext }>({
+  owner: async ({ request }, use, info) => {
+    const data = { email: testEmail(), name: 'Організатор', password };
+    await provision(info, () => request.post('/api/auth/register', { data }));
+    try {
+      await use(request);
+    } finally {
+      await provision(info, () => request.delete('/api/users/me', { data: { password } }));
+    }
+  },
+});
+
+export const meeting = { title: 'Командний дзвінок', allowGuests: true, generatePassword: false };
+
+const mailbox = 'http://127.0.0.1:8025/api/v1';
+type Letter = { ID: string; To: { Address: string }[] };
+
+export async function readTestMail(client: APIRequestContext, email: string) {
+  let id: string | undefined;
+  await expect.poll(async () => {
+    const box = await result(await client.get(`${mailbox}/messages`));
+    id = box.messages.find((letter: Letter) => letter.To.some(to => to.Address === email))?.ID;
+    return !!id;
+  }).toBe(true);
+  const mail = await result(await client.get(`${mailbox}/message/${id}`));
+  await client.delete(`${mailbox}/messages`, { data: { IDs: [id] } });
+  return mail.Text as string;
+}

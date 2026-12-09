@@ -1,0 +1,33 @@
+# Контракт платформи відеоконференцій
+
+Усі запити з браузера проходять через один origin. REST має префікс `/api`, JSON без обгортки, дати ISO 8601 UTC, ідентифікатори є рядками. Помилка має HTTP 4xx/5xx та `{message: string | string[]}` українською. Успіх без даних повертає `{ok:true}`. Для профілю використовується HttpOnly cookie JWT. Клієнт не зберігає токен профілю в JS.
+
+## Обліковий запис
+
+- `POST /auth/register {name,email,password}` і `POST /auth/login {email,password}` встановлюють cookie та повертають User. Пароль від 8 символів з літерою й цифрою, до 72 байтів UTF-8.
+- `POST /auth/logout {}`, `POST /auth/forgot-password {email}`, `POST /auth/reset-password {token,password}`. Посилання з листа веде на `/reset-password?token=...`.
+- `GET /users/me`, `PATCH /users/me {name}`, `POST /users/me/avatar` (multipart поле file, PNG/JPEG/WebP до 2 MiB) повертають User = `{id,name,email,avatarUrl:string|null}`. GET без сесії повертає 401. DELETE /users/me з JSON {password} видаляє профіль.
+
+## Кімнати
+
+Room = `{code,title,startsAt:string|null,endedAt:string|null,allowGuests:boolean,hasPassword:boolean,isHost:boolean,inviteUrl:string}`. Посилання веде на `/rooms/{code}`. Відсутність startsAt означає швидку зустріч. Організатор одночасно є модератором.
+
+- `GET /rooms` повертає Room[] власних зустрічей, включно із завершеними. `GET /rooms/:code` доступний гостям, повертає Room.
+- `POST /rooms {title,startsAt?:string,allowGuests:boolean,generatePassword:boolean}` повертає Room з додатковими полями `password:string|null` (лише під час створення), `calendarStatus:'synced'|'disabled'|'failed'`. Назва 1–120 символів. Для планування з налаштованим календарем узгодити запис БД та запит календаря як на рис. 1.2, врахувати часткові збої.
+- `POST /rooms/:code/invite {email,password?:string}` надсилає SMTP запрошення від організатора. Пароль передається лише з результату створення і перевіряється перед включенням у лист. Можна надіслати лише посилання.
+- `POST /rooms/:code/join {name?:string,password?:string}` повертає `{room:Room,participant:Participant,roomToken:string,livekitToken:string,livekitUrl:string}`. Ім’я гостя 1–60 символів. Профіль має пріоритет. Організатор входить без пароля. До початку запланованої зустрічі гість або інший учасник отримує 403, після завершення всі отримують 410. Дані доступу зберігати лише у пам'яті. LiveKit identity = Participant.id, назва кімнати LiveKit = code.
+- `POST /rooms/:code/files` (multipart file до 10 MiB з Authorization: Bearer roomToken) зберігає вкладення, створює й транслює Message та повертає його. `GET /rooms/:code/files/:id` з тим самим Bearer віддає файл для завантаження.
+
+## Signaling Gateway
+
+Socket.IO на `/socket.io`, namespace за замовчуванням, auth `{token:roomToken}`, автоматична підписка під час підключення. Після перепідключення повторити синхронізацію. Клієнт з'єднується з LiveKit через livekitUrl (ws або wss, шлях /livekit). Для SDP/ICE браузер використовує протокол LiveKit. Nest Signaling Gateway проксіює /livekit/rtc та /livekit/rtc/... до SFU зі зняттям /livekit, включно з upgrade та HTTP перевіркою підключення. Nginx передає /livekit/... в Nest без зміни URL.
+
+- Participant = `{id,name,isHost:boolean,mic:boolean,camera:boolean}`. Початково обидва пристрої вимкнені. Message = `{id,senderId,senderName,createdAt,text:string|null,file:{id,name,size:number}|null}`.
+- Сервер → клієнт: `room:state {participants:Participant[],messages:Message[],recording:boolean}` після підключення, `room:participants Participant[]` після зміни складу чи статусів, `chat:message Message`, `room:muted {source:'mic'|'camera'}`, `room:unmute-request {}` (лише пропозиція), `room:kicked {}`, `room:ended {}`, `room:recording {recording:boolean}`. Повідомлення у хронологічному порядку, дедуплікація за id.
+- Клієнт → сервер з callback `{ok:boolean,message?:string}`: `media:state {mic:boolean,camera:boolean}`, `chat:send {text}` (1–2000 символів), `moderation:mute {id,source:'mic'|'camera'}`, `moderation:mute-all {}`, `moderation:request-unmute {id}`, `moderation:kick {id}`, `moderation:end {}`, `moderation:recording {recording:boolean}`. Модерація лише для організатора з серверною перевіркою, захист організатора від видалення. Запис на пристрої організатора через MediaRecorder з видимим індикатором для всіх. Звичайний вихід закриває обидва з'єднання.
+
+Поле `locked:boolean` у Room та room:state відображає блокування входу з рис. 4.6. Команда організатора `moderation:lock {locked:boolean}` транслює `room:locked {locked:boolean}`. Коли вхід заблоковано, нові запити на приєднання від неорганізаторів отримують 403, чинні сесії зберігаються.
+
+## Змінні сервера
+
+`PORT=3001`, `TRUST_PROXY_HOPS=1`, `APP_URL=https://localhost:8443`, `DATABASE_URL`, `JWT_SECRET`, `LIVEKIT_URL=http://livekit:7880`, `LIVEKIT_PUBLIC_URL=wss://localhost:8443/livekit`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `SMTP_HOST=mailpit`, `SMTP_PORT=1025`, `SMTP_FROM`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE=false`, `SMTP_REQUIRE_TLS=false`, `GOOGLE_CALENDAR_ID`, `GOOGLE_CALENDAR_ACCESS_TOKEN`, `LOG_DIR=/app/logs`. Секрети й адреси задає середовище. У браузері всі REST та Socket.IO URL відносні.

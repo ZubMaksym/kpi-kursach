@@ -1,0 +1,32 @@
+{
+  "name": "videoconf-pro-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": ">=24.22.3"
+  },
+  "scripts": {
+    "dev": "next dev -p 3000",
+    "build": "next build",
+    "start": "next start -p 3000",
+    "typecheck": "next typegen && tsc --noEmit",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "livekit-client": "2.26.2",
+    "lucide-react": "1.89.0",
+    "next": "16.5.1",
+    "react": "19.2.9",
+    "react-dom": "19.2.9",
+    "socket.io-client": "4.8.4"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "eslint": "^9.39.0",
+    "eslint-config-next": "16.5.1",
+    "typescript": "5.9.3"
+  }
+}

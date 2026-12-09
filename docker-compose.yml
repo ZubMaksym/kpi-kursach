@@ -1,0 +1,143 @@
+name: kpi-kursach
+
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  db:
+    <<: *service
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: conference
+      POSTGRES_DB: conference
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run node scripts/init.mjs}
+    volumes:
+      - database:/var/lib/postgresql/data
+    networks: [storage]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U conference -d conference"]
+      interval: 5s
+      timeout: 4s
+      retries: 15
+
+  mailpit:
+    <<: *service
+    image: axllent/mailpit:v1.34.1
+    ports:
+      - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
+    environment:
+      MP_DISABLE_VERSION_CHECK: "true"
+    networks: [smtp]
+
+  livekit:
+    <<: *service
+    image: livekit/livekit-server:v1.13.11
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?Run node scripts/init.mjs}: ${LIVEKIT_API_SECRET:?Run node scripts/init.mjs}"
+      LIVEKIT_CONFIG: |
+        port: 7880
+        logging:
+          level: warn
+        rtc:
+          node_ip: ${RTC_IP:-127.0.0.1}
+          use_external_ip: false
+          tcp_port: 7881
+          udp_port: 7882
+        room:
+          max_participants: 15
+          empty_timeout: 300
+    networks: [media]
+
+  backend:
+    <<: *service
+    build: ./backend
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+      livekit:
+        condition: service_started
+      mailpit:
+        condition: service_started
+    environment:
+      NODE_ENV: production
+      PORT: "3001"
+      TRUST_PROXY_HOPS: "1"
+      APP_URL: https://${PUBLIC_HOST:-localhost:8443}
+      DATABASE_URL: postgresql://conference:${POSTGRES_PASSWORD}@db:5432/conference
+      JWT_SECRET: ${JWT_SECRET:?Run node scripts/init.mjs}
+      LIVEKIT_URL: http://livekit:7880
+      LIVEKIT_PUBLIC_URL: wss://${PUBLIC_HOST:-localhost:8443}/livekit
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      SMTP_HOST: ${SMTP_HOST:-mailpit}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_FROM: ${SMTP_FROM:-noreply@videoconf.test}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_REQUIRE_TLS: ${SMTP_REQUIRE_TLS:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      GOOGLE_CALENDAR_ID: ${GOOGLE_CALENDAR_ID:-}
+      GOOGLE_CALENDAR_ACCESS_TOKEN: ${GOOGLE_CALENDAR_ACCESS_TOKEN:-}
+      LOG_DIR: /app/logs
+    volumes:
+      - logs:/app/logs
+    networks: [api, storage, media, smtp]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      start_period: 20s
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  frontend:
+    <<: *service
+    build: ./frontend
+    init: true
+    networks: [web]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      start_period: 10s
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  gateway:
+    <<: *service
+    build: ./infra/gateway
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${HTTPS_PORT:-8443}:443"
+      - "${BIND_IP:-127.0.0.1}:7881:7881/tcp"
+      - "${BIND_IP:-127.0.0.1}:7882:7882/udp"
+    volumes:
+      - tls:/etc/nginx/tls
+    networks: [web, api, media]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --no-check-certificate -O /dev/null https://127.0.0.1/api/health && wget -q --no-check-certificate -O /dev/null https://127.0.0.1/ && wget -q -O /dev/null http://livekit:7880/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+networks:
+  storage:
+    internal: true
+  media: {}
+  web: {}
+  api: {}
+  smtp: {}
+
+volumes:
+  database:
+  logs:
+  tls:

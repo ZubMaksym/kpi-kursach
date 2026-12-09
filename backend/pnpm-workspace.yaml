@@ -1,0 +1,13 @@
+packages: []
+overrides:
+  '@prisma/config>effect': 3.22.1
+  'engine.io-client>ws': 8.23.1
+allowBuilds:
+  '@prisma/engines': true
+  bcrypt: true
+  prisma: true
+  sharp: true
+  esbuild: true
+minimumReleaseAgeExclude:
+  - livekit-server-sdk@2.20.2
+  - nodemailer@10.6.6
