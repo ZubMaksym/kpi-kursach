@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { GoogleAccessToken } from '../common/google-access-token';
 
 export type CalendarStatus = 'synced' | 'disabled' | 'failed';
 
@@ -6,9 +7,18 @@ export type CalendarStatus = 'synced' | 'disabled' | 'failed';
 export class CalendarService {
   private readonly calendarId = process.env.GOOGLE_CALENDAR_ID;
   private readonly accessToken = process.env.GOOGLE_CALENDAR_ACCESS_TOKEN;
+  private readonly authorization?: GoogleAccessToken;
+
+  constructor() {
+    const { GOOGLE_CALENDAR_CLIENT_ID: clientId, GOOGLE_CALENDAR_CLIENT_SECRET: clientSecret,
+      GOOGLE_CALENDAR_REFRESH_TOKEN: refreshToken } = process.env;
+    if (clientId && clientSecret && refreshToken) {
+      this.authorization = new GoogleAccessToken({ clientId, clientSecret, refreshToken });
+    }
+  }
 
   get enabled() {
-    return !!this.calendarId && !!this.accessToken;
+    return !!this.calendarId && !!(this.authorization || this.accessToken);
   }
 
   private get endpoint() {
@@ -18,7 +28,6 @@ export class CalendarService {
   async insert(room: { id: string; title: string }, startsAt: Date, inviteUrl: string) {
     const eventId = room.id.replace(/-/g, '');
     const endpoint = this.endpoint;
-    const headers = { Authorization: `Bearer ${this.accessToken}`, 'Content-Type': 'application/json' };
     const body = JSON.stringify({
       id: eventId,
       summary: room.title,
@@ -30,15 +39,11 @@ export class CalendarService {
     // A deterministic ID makes a retry safe when the remote response was lost.
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const response = await fetch(endpoint, {
-          method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(2500),
-        });
+        const response = await this.request(endpoint, 2500, { method: 'POST', body });
         await response.body?.cancel();
         if (response.ok) return eventId;
         if (response.status === 409) {
-          const existing = await fetch(`${endpoint}/${eventId}`, {
-            headers, redirect: 'error', signal: AbortSignal.timeout(2500),
-          });
+          const existing = await this.request(`${endpoint}/${eventId}`, 2500);
           if (existing.ok) {
             const event = await existing.json() as { id?: string; location?: string; status?: string };
             if (event.id === eventId && event.location === inviteUrl && event.status !== 'cancelled') return eventId;
@@ -58,16 +63,27 @@ export class CalendarService {
   async remove(roomId: string) {
     try {
       const eventId = roomId.replace(/-/g, '');
-      const response = await fetch(`${this.endpoint}/${eventId}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${this.accessToken}` },
-        redirect: 'error',
-        signal: AbortSignal.timeout(3500),
-      });
+      const response = await this.request(`${this.endpoint}/${eventId}`, 3500, { method: 'DELETE' });
       await response.body?.cancel();
       return response.ok || response.status === 404 || response.status === 410;
     } catch {
       return false;
     }
+  }
+
+  private async request(url: string, timeout: number, init?: Pick<RequestInit, 'method' | 'body'>) {
+    const oauth = this.authorization;
+    const token = oauth ? await oauth.get() : this.accessToken!;
+    const send = (accessToken: string) => fetch(url, {
+      ...init,
+      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeout),
+    });
+    const response = await send(token);
+    if (response.status !== 401 || !oauth) return response;
+    await response.body?.cancel();
+    oauth.invalidate(token);
+    return send(await oauth.get());
   }
 }

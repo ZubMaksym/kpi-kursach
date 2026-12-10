@@ -3,6 +3,55 @@ import test from 'node:test';
 import { CalendarService } from '../src/room/calendar.service';
 import { RoomService } from '../src/room/room.service';
 
+test('Google Calendar оновлює відхилений OAuth токен і використовує новий для компенсації', async t => {
+  const config = {
+    GOOGLE_CALENDAR_ID: 'videoconf@example.test',
+    GOOGLE_CALENDAR_CLIENT_ID: 'test-client',
+    GOOGLE_CALENDAR_CLIENT_SECRET: 'test-secret',
+    GOOGLE_CALENDAR_REFRESH_TOKEN: 'test-refresh',
+  };
+  for (const [key, value] of Object.entries(config)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  const room = { id: '12345678-1111-4222-8333-123456789abc', title: 'Запланована зустріч' };
+  const eventId = room.id.replace(/-/g, '');
+  const endpoint = 'https://www.googleapis.com/calendar/v3/calendars/videoconf%40example.test/events';
+  const calls: string[] = [];
+  let refreshes = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, request: RequestInit) => {
+    if (url === 'https://oauth2.googleapis.com/token') {
+      assert.equal((request.body as URLSearchParams).get('refresh_token'), 'test-refresh');
+      calls.push('refresh');
+      return Response.json({ access_token: `access-${++refreshes}`, expires_in: 3600 });
+    }
+    const token = new Headers(request.headers).get('authorization');
+    calls.push(`${request.method} ${token}`);
+    if (request.method === 'DELETE') {
+      assert.equal(url, `${endpoint}/${eventId}`);
+      return new Response(null, { status: 204 });
+    }
+    assert.equal(url, endpoint);
+    const event = JSON.parse(request.body as string);
+    assert.equal(event.id, eventId);
+    assert.equal(event.summary, room.title);
+    assert.equal(event.location, 'https://conference.test/rooms/calendar-test');
+    assert.deepEqual(event.start, { dateTime: '2030-04-05T06:07:08.000Z' });
+    assert.deepEqual(event.end, { dateTime: '2030-04-05T07:07:08.000Z' });
+    return token === 'Bearer access-1' ? new Response(null, { status: 401 }) : Response.json({ id: eventId });
+  });
+
+  const calendar = new CalendarService();
+  assert.equal(calendar.enabled, true);
+  assert.equal(await calendar.insert(room, new Date('2030-04-05T06:07:08Z'), 'https://conference.test/rooms/calendar-test'), eventId);
+  assert.equal(await calendar.remove(room.id), true);
+  assert.deepEqual(calls, ['refresh', 'POST Bearer access-1', 'refresh', 'POST Bearer access-2', 'DELETE Bearer access-2']);
+});
+
 test('Google Calendar перевіряє існуючу подію після невизначеної відповіді API', async (t) => {
   process.env.GOOGLE_CALENDAR_ID = 'calendar@example.test';
   process.env.GOOGLE_CALENDAR_ACCESS_TOKEN = 'test-calendar-token';

@@ -41,3 +41,9 @@ railway up --service web
 Для запрошень і відновлення пароля на Railway Hobby налаштуйте Gmail API. Для однієї скриньки власник може створити клієнт Desktop app у [персональному режимі Google Auth Platform](https://console.cloud.google.com/auth/overview/personal) і ввімкнути [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com). Під час одноразової OAuth-авторизації запитайте доступ `https://www.googleapis.com/auth/gmail.send` і отримайте refresh token для офлайн-надсилання.
 
 Для сервісу `web` задайте `GMAIL_FROM` (авторизована Gmail-адреса, за потреби з іменем відправника), `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET` і `GMAIL_REFRESH_TOKEN`. Оновіть усі чотири змінні перед новим деплоєм. Локальна розробка використовує тестовий SMTP, коли змінні Gmail відсутні.
+
+## Google Calendar
+
+Увімкніть [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com) у Google-проєкті. Авторизуйте окремий OAuth refresh token з дозволом `https://www.googleapis.com/auth/calendar.app.created`. Створіть додатковий календар VideoConfPro через [Calendar API](https://developers.google.com/workspace/calendar/api/v3/reference/calendars/insert).
+
+У змінних сервісу `web` задайте `GOOGLE_CALENDAR_ID` створеного календаря та `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET` і `GOOGLE_CALENDAR_REFRESH_TOKEN`. Заплановані зустрічі додаються до цього календаря на одну годину. Подія містить назву зустрічі, час і посилання на кімнату. Бекенд автоматично оновлює OAuth access token.
