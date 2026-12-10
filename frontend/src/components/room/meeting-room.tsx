@@ -8,7 +8,6 @@ import { ConnectionState } from 'livekit-client';
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { errorMessage, type Admission } from '@/lib/api';
 import { displayDuration } from '@/lib/presentation';
-import { downloadRecording } from '@/lib/recordings';
 import { InvitationDialog } from '@/components/meeting-forms';
 import { Modal } from '@/components/forms';
 import { Loading, Notice, SkipLink } from '@/components/ui';
@@ -65,6 +64,7 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
   const initialized = useRef(false);
   const exited = useRef(false);
   const live = useLiveKit(admission, preferences, exit);
+  const connected = live.mediaConnection === ConnectionState.Connected;
   const signal = useSignal(admission, {
     onExit: exit,
     onMute(source) {
@@ -76,10 +76,18 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
       setPanel(null);
       setUnmuteRequest(true);
     },
+    onConnectionLost() {
+      local.stop('Запис зупинено через втрату зв’язку з кімнатою.', { sourceGone: true });
+    },
+    onRecordingHidden() {
+      local.stop('Запис зупинено, оскільки індикатор запису зник.', { confirmedOnly: true });
+    },
   });
-  const local = useRecording({ owner: host ? owner : undefined, title: room.title, roomRef: live.roomRef, ready: signal.ready, send: signal.send });
+  const local = useRecording({
+    owner: host ? owner : undefined, title: room.title, roomRef: live.roomRef, ready: signal.ready,
+    connected, send: signal.send, hasIndicator: signal.hasRecordingIndicator,
+  });
   const deviceList = useDevices();
-  const connected = live.mediaConnection === ConnectionState.Connected;
   const { setEnabled, mic, camera } = live;
   const { ready, send, version } = signal;
   const controlsDisabled = !connected || !signal.ready || Boolean(live.pending);
@@ -152,8 +160,9 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
         <span className="room-connection"><span className={`live-dot${connected && signal.ready ? '' : ' live-dot-off'}`} aria-hidden="true" />
           <span>{connected && signal.ready ? 'Наживо' : 'Підключення'}</span>
         </span>
-        {(signal.recording || local.state === 'recording') &&
+        {signal.recording &&
         <span className="recording-badge" role="status"><Circle size={11} fill="currentColor" /> Триває запис</span>}
+        {!signal.ready && signal.version > 0 && <span className="room-status" role="status">Статус запису уточнюється</span>}
         {connected && <Duration />}
       </div>
     </header>
@@ -166,7 +175,7 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
         <Notice>{live.error || error || local.error}</Notice>
         {mediaStatus && <p className="room-status" role="status">{mediaStatus}</p>}
         {local.status && <Notice success>{local.status}</Notice>}
-        {local.latest && <button className="button button-small room-download" onClick={() => downloadRecording(local.latest!)}>
+        {local.latest && <button className="button button-small room-download" onClick={local.downloadLatest}>
           <Download size={16} /> Завантажити останній запис
         </button>}
         {!live.audioAvailable && <button className="button button-outline room-download" onClick={() => void live.startAudio()}>
@@ -217,7 +226,7 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
     </Modal>}
     {panel === 'participants' && <ModeratorPanel participants={signal.participants} self={participant.id} isHost={host}
       locked={signal.locked} ready={signal.ready} send={signal.send} returnFocus={panelTrigger} onClose={() => setPanel(null)} />}
-    {panel === 'invite' && <InvitationDialog room={room} returnFocus={panelTrigger} onClose={() => setPanel(null)} />}
+    {panel === 'invite' && <InvitationDialog room={room} expectedUserId={owner ?? null} returnFocus={panelTrigger} onClose={() => setPanel(null)} />}
     {panel === 'leave' && <Modal title="Покинути зустріч?" returnFocus={panelTrigger} onClose={() => { if (!ending) setPanel(null); }}>
       <div className="form">
         <Notice>{error}</Notice>

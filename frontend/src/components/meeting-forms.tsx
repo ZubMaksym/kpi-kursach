@@ -1,15 +1,15 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { CalendarPlus, Clipboard, Mail, Video } from 'lucide-react';
 import { useId, useState, type FormEvent } from 'react';
-import { api, errorMessage, isUnauthorized, type CreatedRoom, type RoomInfo } from '@/lib/api';
-import { copyText, displayDate, roomPath } from '@/lib/presentation';
+import { api, errorMessage, isSessionConflict, isUnauthorized, type CreatedRoom, type RoomInfo } from '@/lib/api';
+import { copyText, displayDate, parseLocalDateTime, roomPath } from '@/lib/presentation';
+import { useAccount } from './account-context';
 import { Modal } from './forms';
 import { Notice } from './ui';
 
-function Invitation({ room, password }: { room: RoomInfo; password?: string }) {
+function Invitation({ room, expectedUserId, password }: { room: RoomInfo; expectedUserId: string | null; password?: string }) {
   const urlId = useId();
   const [email, setEmail] = useState('');
   const [includePassword, setIncludePassword] = useState(false);
@@ -29,11 +29,12 @@ function Invitation({ room, password }: { room: RoomInfo; password?: string }) {
 
   async function sendInvitation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!expectedUserId) return;
     setError('');
     setStatus('');
     setSending(true);
     try {
-      await api.invite(room.code, email.trim(), includePassword ? password : undefined);
+      await api.invite(expectedUserId, room.code, email.trim(), includePassword ? password : undefined);
       setStatus(`Запрошення надіслано на ${email.trim()}.`);
       setEmail('');
     } catch (problem) {
@@ -52,7 +53,7 @@ function Invitation({ room, password }: { room: RoomInfo; password?: string }) {
       </div>
       {copyStatus && <p className="hint" role="status">{copyStatus}</p>}
     </div>
-    {room.isHost && <form className="form invite-email" onSubmit={sendInvitation}>
+    {room.isHost && expectedUserId && <form className="form invite-email" onSubmit={sendInvitation}>
       <label className="field">Електронна пошта учасника
         <input className="input" type="email" autoComplete="email" required maxLength={254} value={email}
           onChange={event => setEmail(event.target.value)} />
@@ -67,15 +68,18 @@ function Invitation({ room, password }: { room: RoomInfo; password?: string }) {
   </div>;
 }
 
-export function InvitationDialog({ room, onClose, returnFocus }: { room: RoomInfo; onClose: () => void; returnFocus?: HTMLElement }) {
+export function InvitationDialog({ room, expectedUserId, onClose, returnFocus }: {
+  room: RoomInfo; expectedUserId: string | null; onClose: () => void; returnFocus?: HTMLElement;
+}) {
   return <Modal title="Запросити учасників" className="invite-dialog" onClose={onClose} returnFocus={returnFocus}>
     <p className="invite-room-title">{room.title} <code className="room-id">{room.code}</code></p>
-    <Invitation room={room} />
+    <Invitation room={room} expectedUserId={expectedUserId} />
   </Modal>;
 }
 
 export function MeetingForm({ scheduled }: { scheduled: boolean }) {
-  const router = useRouter();
+  const { user, invalidateSession } = useAccount();
+  const startErrorId = useId();
   const [title, setTitle] = useState(scheduled ? '' : 'Швидка зустріч');
   const [startsAt, setStartsAt] = useState('');
   const [allowGuests, setAllowGuests] = useState(!scheduled);
@@ -83,13 +87,19 @@ export function MeetingForm({ scheduled }: { scheduled: boolean }) {
   const [created, setCreated] = useState<CreatedRoom | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [startError, setStartError] = useState('');
 
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError('');
-    const start = scheduled ? new Date(startsAt) : null;
-    if (start && (!Number.isFinite(start.getTime()) || start.getTime() <= Date.now())) {
-      setError('Виберіть дату й час у майбутньому.');
+    setStartError('');
+    const start = scheduled ? parseLocalDateTime(startsAt) : null;
+    if (scheduled && !start) {
+      setStartError('У часовому поясі пристрою цей час не існує. Виберіть інший час.');
+      return;
+    }
+    if (start && start.getTime() <= Date.now()) {
+      setStartError('Виберіть дату й час у майбутньому.');
       return;
     }
     if (!title.trim()) {
@@ -98,14 +108,14 @@ export function MeetingForm({ scheduled }: { scheduled: boolean }) {
     }
     setBusy(true);
     try {
-      setCreated(await api.createRoom({
+      setCreated(await api.createRoom(user.id, {
         title: title.trim(),
         startsAt: start?.toISOString(),
         allowGuests,
         generatePassword,
       }));
     } catch (problem) {
-      if (isUnauthorized(problem)) router.replace('/');
+      if (isSessionConflict(problem) || isUnauthorized(problem)) invalidateSession();
       else setError(errorMessage(problem));
     } finally {
       setBusy(false);
@@ -125,7 +135,7 @@ export function MeetingForm({ scheduled }: { scheduled: boolean }) {
       {created.password && <p className="hint">Збережіть пароль. Він показується лише відразу після створення.</p>}
       {created.calendarStatus === 'synced' && <Notice success>Подію додано до календаря.</Notice>}
       {created.calendarStatus === 'failed' && <Notice>Зустріч збережено. Синхронізація з календарем не вдалася.</Notice>}
-      <Invitation room={created} password={created.password ?? undefined} />
+      <Invitation room={created} expectedUserId={user.id} password={created.password ?? undefined} />
       <div className="actions">
         <Link className="button button-primary" href={roomPath(created.code)}><Video size={18} /> Приєднатися до зустрічі</Link>
         <Link className="button" href="/dashboard/meetings">Мої зустрічі</Link>
@@ -143,9 +153,11 @@ export function MeetingForm({ scheduled }: { scheduled: boolean }) {
         </label>
         {scheduled && <label className="field">Дата й час початку
           <input name="startsAt" className="input" type="datetime-local" required value={startsAt}
-            onChange={event => setStartsAt(event.target.value)} />
+            aria-invalid={Boolean(startError)} aria-describedby={startError ? startErrorId : undefined}
+            onChange={event => { setStartsAt(event.target.value); setStartError(''); }} />
           <span className="hint">Використовується часовий пояс вашого пристрою.</span>
         </label>}
+        {startError && <div id={startErrorId}><Notice>{startError}</Notice></div>}
         <fieldset className="preferences">
           <legend>Налаштування безпеки</legend>
           <label className="check"><input name="generatePassword" type="checkbox" checked={generatePassword}

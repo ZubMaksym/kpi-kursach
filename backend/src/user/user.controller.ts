@@ -9,7 +9,7 @@ import type { Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { DeleteProfileInput } from '../auth/auth.dto';
-import { AccountGuard } from '../auth/auth.guard';
+import { AccountGuard, CheckExpectedAccount } from '../auth/auth.guard';
 import { type AccountRequest, publicUser, SessionService } from '../auth/session.service';
 import { Audit } from '../common/audit';
 import { ProfileNameInput } from '../common/input';
@@ -35,6 +35,7 @@ export class UserController {
   }
 
   @Patch()
+  @CheckExpectedAccount()
   async update(@Req() request: AccountRequest, @Body() input: ProfileNameInput) {
     const user = await this.db.user.update({
       where: { id: request.account.user.id }, data: { name: input.name }, select: avatarSelect,
@@ -52,6 +53,7 @@ export class UserController {
   }
 
   @Post('avatar')
+  @CheckExpectedAccount()
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: avatarLimit, files: 1, fields: 0 } }))
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async upload(@Req() request: AccountRequest, @UploadedFile() file?: Express.Multer.File) {
@@ -66,6 +68,7 @@ export class UserController {
   }
 
   @Delete()
+  @CheckExpectedAccount()
   @Throttle({ default: { limit: 6, ttl: 60000 } })
   async remove(
     @Req() request: AccountRequest, @Body() input: DeleteProfileInput, @Res({ passthrough: true }) response: Response,

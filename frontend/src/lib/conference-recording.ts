@@ -55,12 +55,12 @@ function drawTile(context: CanvasRenderingContext2D, source: VideoSource, video:
 }
 
 export type ConferenceRecording = {
-  start: () => Promise<void>;
+  start: (canCapture: () => boolean) => Promise<void>;
   stop: () => void;
   output: Promise<Blob | null>;
 };
 
-export function prepareConferenceRecording(room: Room): ConferenceRecording {
+export function prepareConferenceRecording(room: Room, onChunk: (file: Blob) => void): ConferenceRecording {
   if (!globalThis.MediaRecorder || !globalThis.AudioContext || !HTMLCanvasElement.prototype.captureStream) {
     throw new Error('Цей браузер не підтримує локальний запис конференції.');
   }
@@ -171,7 +171,11 @@ export function prepareConferenceRecording(room: Room): ConferenceRecording {
   const chunks: Blob[] = [];
   let started = false;
   const output = new Promise<Blob | null>((resolve, reject) => { settle = resolve; rejectOutput = reject; });
-  recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+  recorder.ondataavailable = event => {
+    if (!event.data.size) return;
+    chunks.push(event.data);
+    onChunk(event.data);
+  };
   recorder.onstop = () => {
     cleanup();
     const blob = new Blob(chunks, { type: recorder.mimeType || chunks[0]?.type });
@@ -182,23 +186,28 @@ export function prepareConferenceRecording(room: Room): ConferenceRecording {
     rejectOutput(new Error('Запис перервано через помилку браузера.'));
   };
 
+  function stop() {
+    if (recorder.state !== 'inactive') {
+      recorder.stop();
+      cleanup();
+    } else if (!started) {
+      cleanup();
+      settle(null);
+    }
+  }
+
   return {
-    async start() {
+    async start(canCapture) {
       if (!await audioReady || closed) throw new Error('Не вдалося ввімкнути звук для запису.');
+      if (!canCapture()) throw new Error('Запис неможливий без підтвердженого індикатора.');
       refreshSources();
       draw();
       recorder.start(1000);
       started = true;
       trackTimer = window.setInterval(refreshSources, 180);
-      drawTimer = window.setInterval(draw, 1000 / 24);
+      drawTimer = window.setInterval(() => canCapture() ? draw() : stop(), 1000 / 24);
     },
-    stop() {
-      if (recorder.state !== 'inactive') recorder.stop();
-      else if (!started) {
-        cleanup();
-        settle(null);
-      }
-    },
+    stop,
     output,
   };
 }

@@ -179,7 +179,7 @@ export class RoomService {
   async end(actor: AdmittedMember) {
     requireHost(actor.room, actor.member.userId);
     const { id, code } = actor.room;
-    await this.db.room.update({ where: { id }, data: { endedAt: new Date(), recording: false } });
+    await this.db.room.update({ where: { id }, data: { endedAt: new Date() } });
     this.events.emit('revoked', { code });
     this.audit.write('room.ended');
     await this.livekit.end(code);
@@ -188,18 +188,6 @@ export class RoomService {
   async setLocked(actor: AdmittedMember, locked: boolean) {
     requireHost(actor.room, actor.member.userId);
     await this.db.room.update({ where: { id: actor.room.id }, data: { locked } });
-  }
-
-  async setRecording(actor: AdmittedMember, recording: boolean) {
-    requireHost(actor.room, actor.member.userId);
-    await this.db.room.update({ where: { id: actor.room.id }, data: { recording } });
-  }
-
-  async stopRecording(code: string) {
-    const result = await this.db.room.updateMany({
-      where: { code, recording: true, endedAt: null }, data: { recording: false },
-    });
-    return result.count > 0;
   }
 
   private describe(room: Room, userId?: string) {

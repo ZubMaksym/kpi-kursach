@@ -5,7 +5,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
-import { AccountGuard } from '../auth/auth.guard';
+import { AccountGuard, assertExpectedAccount, CheckExpectedAccount } from '../auth/auth.guard';
 import { type AccountRequest, SessionService } from '../auth/session.service';
 import { ChatService } from './chat.service';
 import { RoomAccess } from './room-access';
@@ -53,6 +53,7 @@ export class RoomController {
 
   @Post()
   @UseGuards(AccountGuard)
+  @CheckExpectedAccount()
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   create(@Req() request: AccountRequest, @Body() input: CreateRoomInput) {
     return this.rooms.create(request.account.user.id, input);
@@ -60,6 +61,7 @@ export class RoomController {
 
   @Post(':code/invite')
   @UseGuards(AccountGuard)
+  @CheckExpectedAccount()
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async invite(@Param('code') code: string, @Req() request: AccountRequest, @Body() input: InviteInput) {
     await this.rooms.invite(code, request.account.user.id, input);
@@ -73,6 +75,7 @@ export class RoomController {
     @Body() input: JoinInput, @Res({ passthrough: true }) response: Response,
   ) {
     const account = await this.sessions.readAccount(request);
+    assertExpectedAccount(request, account);
     return this.rooms.join(code, account, account ? null : this.sessions.guestId(request, response), input);
   }
 

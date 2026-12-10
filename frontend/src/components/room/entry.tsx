@@ -3,8 +3,9 @@
 import Link from 'next/link';
 import { ArrowRight, Camera, CameraOff, Mic, MicOff, Settings2, Video } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, errorMessage, isUnauthorized, type Admission, type RoomInfo, type User } from '@/lib/api';
+import { api, errorMessage, isSessionConflict, verifySession, type Admission, type RoomInfo, type User } from '@/lib/api';
 import { displayDate, roomPath } from '@/lib/presentation';
+import { observeSessionChange, observeSessionRecheck } from '@/lib/session-events';
 import { GuestShell } from '@/components/auth';
 import { PasswordField } from '@/components/forms';
 import { Avatar, Loading, Notice } from '@/components/ui';
@@ -18,29 +19,51 @@ export function RoomEntry({ code }: { code: string }) {
   const [access, setAccess] = useState<Access | null>(null);
   const [active, setActive] = useState<Active | null>(null);
   const [error, setError] = useState('');
+  const [checking, setChecking] = useState(true);
+  const [identityChanged, setIdentityChanged] = useState(false);
   const [exitReason, setExitReason] = useState('');
   const [retry, setRetry] = useState(0);
+  const verifiedAccess = useRef<Access | null>(null);
 
   useEffect(() => {
     if (active || exitReason) return;
-    const controller = new AbortController();
-    void Promise.all([
-      api.getRoom(code, controller.signal),
-      api.me(controller.signal).catch(problem => {
-        if (isUnauthorized(problem)) return null;
-        throw problem;
-      }),
-    ]).then(([room, user]) => {
-      if (!controller.signal.aborted) setAccess({ room, user });
-    }).catch(problem => {
-      if (!controller.signal.aborted) setError(errorMessage(problem));
-    });
-    return () => controller.abort();
+    let pending: AbortController | undefined;
+    async function check() {
+      pending?.abort();
+      const request = new AbortController();
+      pending = request;
+      setChecking(true);
+      try {
+        const user = await api.currentSession(request.signal);
+        if (request.signal.aborted) return;
+        const previous = verifiedAccess.current;
+        const changed = previous !== null && (previous.user?.id ?? null) !== (user?.id ?? null);
+        if (changed) {
+          setIdentityChanged(true);
+          setAccess(null);
+        }
+        const room = previous && !changed ? previous.room : await api.getRoom(code, request.signal);
+        if (request.signal.aborted) return;
+        const current = { room, user };
+        verifiedAccess.current = current;
+        setAccess(current);
+        setError('');
+      } catch (problem) {
+        if (!request.signal.aborted) setError(errorMessage(problem));
+      } finally {
+        if (!request.signal.aborted) setChecking(false);
+      }
+    }
+    const unsubscribe = observeSessionRecheck(() => void check());
+    void check();
+    return () => { pending?.abort(); unsubscribe(); };
   }, [active, code, exitReason, retry]);
 
-  function refresh() {
+  function refresh(changed = false) {
+    verifiedAccess.current = null;
     setAccess(null);
     setError('');
+    setIdentityChanged(changed);
     setExitReason('');
     setRetry(value => value + 1);
   }
@@ -58,17 +81,22 @@ export function RoomEntry({ code }: { code: string }) {
       <p className="muted">{access?.room.title}</p>
       <div className="actions">
         <Link href={back} className="button button-primary">{access?.user ? 'До кабінету' : 'До входу за кодом'}</Link>
-        <button className="button button-outline" onClick={refresh}>Перевірити доступ до зустрічі</button>
+        <button className="button button-outline" onClick={() => refresh()}>Перевірити доступ до зустрічі</button>
       </div>
     </section> : error ? <section className="center-card narrow-flow room-exit" data-enter>
       <h1>Підготовка до входу</h1>
       <Notice>{error}</Notice>
-      <button className="button button-outline" onClick={refresh}>Спробувати ще раз</button>
-    </section> : access ? <PreRoom access={access} onEnter={setActive} refresh={refresh} /> : <Loading label="Перевіряємо доступ до зустрічі…" />}
+      <button className="button button-outline" onClick={() => refresh()}>Спробувати ще раз</button>
+    </section> : access ? <PreRoom key={access.user?.id ?? 'guest'} access={access} checking={checking}
+      identityChanged={identityChanged} onEnter={setActive} refresh={() => refresh()} onConflict={() => refresh(true)} />
+      : <Loading label="Перевіряємо доступ до зустрічі…" />}
   </GuestShell>;
 }
 
-function PreRoom({ access, onEnter, refresh }: { access: Access; onEnter: (active: Active) => void; refresh: () => void }) {
+function PreRoom({ access, checking, identityChanged, onEnter, refresh, onConflict }: {
+  access: Access; checking: boolean; identityChanged: boolean; onEnter: (active: Active) => void;
+  refresh: () => void; onConflict: () => void;
+}) {
   const { room, user } = access;
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
@@ -76,6 +104,7 @@ function PreRoom({ access, onEnter, refresh }: { access: Access; onEnter: (activ
   const [entering, setEntering] = useState(false);
   const [error, setError] = useState('');
   const video = useRef<HTMLVideoElement>(null);
+  const joinRequest = useRef<AbortController | null>(null);
   const [now, setNow] = useState(Date.now);
   const preview = usePreview();
   const camera = Boolean(preview.cameraStream);
@@ -97,6 +126,11 @@ function PreRoom({ access, onEnter, refresh }: { access: Access; onEnter: (activ
   }, [preview.cameraStream]);
 
   useEffect(() => {
+    const unsubscribe = observeSessionChange(() => joinRequest.current?.abort());
+    return () => { unsubscribe(); joinRequest.current?.abort(); };
+  }, []);
+
+  useEffect(() => {
     if (!upcoming || startsAt === null) return;
     const timer = window.setTimeout(() => setNow(Date.now()), Math.min(startsAt - now + 50, 60_000));
     return () => clearTimeout(timer);
@@ -104,23 +138,32 @@ function PreRoom({ access, onEnter, refresh }: { access: Access; onEnter: (activ
 
   async function enter(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (entering || preview.pending || blocked) return;
+    if (checking || joinRequest.current || preview.pending || blocked) return;
     if (!user && !name.trim()) {
       setError('Введіть ім’я, яке бачитимуть інші учасники.');
       return;
     }
     setEntering(true);
     setError('');
+    const request = new AbortController();
+    joinRequest.current = request;
+    const expectedUserId = user?.id ?? null;
     try {
-      const admission = await api.join(room.code, {
+      await verifySession(expectedUserId, request.signal);
+      const admission = await api.join(expectedUserId, room.code, {
         name: user ? undefined : name.trim(),
         password: !room.isHost && room.hasPassword ? password : undefined,
-      });
+      }, request.signal);
+      if (request.signal.aborted) return;
       const preferences = { mic: preview.mic, camera, devices: preview.selected };
       preview.release();
       onEnter({ admission, preferences, owner: user?.id });
     } catch (problem) {
-      setError(errorMessage(problem));
+      if (request.signal.aborted) return;
+      if (isSessionConflict(problem)) onConflict();
+      else setError(errorMessage(problem));
+    } finally {
+      joinRequest.current = null;
       setEntering(false);
     }
   }
@@ -164,6 +207,7 @@ function PreRoom({ access, onEnter, refresh }: { access: Access; onEnter: (activ
         </fieldset>}
       </div>
       <form className="form pre-identity" method="post" onSubmit={enter}>
+        {identityChanged && <Notice success>Дані для входу змінилися. Перевірте ім’я перед приєднанням.</Notice>}
         {user && <div className="profile-details">
           <Avatar name={user.name} url={user.avatarUrl} />
           <div><strong>{user.name}</strong><span className="muted">{room.isHost ? 'Організатор' : 'Учасник'}</span></div>
@@ -177,8 +221,8 @@ function PreRoom({ access, onEnter, refresh }: { access: Access; onEnter: (activ
         <Notice>{preview.error}</Notice>
         <Notice>{error}</Notice>
         {!preview.mic && !camera && <p className="hint" role="status">Режим перегляду. Камера й мікрофон вимкнені.</p>}
-        <button className="button button-primary" disabled={entering || Boolean(preview.pending)}>
-          {entering ? 'Приєднуємося…' : 'Приєднатися до конференції'} <ArrowRight size={18} />
+        <button className="button button-primary" disabled={checking || entering || Boolean(preview.pending)}>
+          {checking ? 'Перевіряємо обліковий запис…' : entering ? 'Приєднуємося…' : 'Приєднатися до конференції'} <ArrowRight size={18} />
         </button>
         {!user && <Link href={loginPath} className="hint">Увійти з обліковим записом</Link>}
       </form>

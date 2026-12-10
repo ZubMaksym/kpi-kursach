@@ -44,6 +44,8 @@ export function useSignal(admission: Admission, callbacks: {
   onExit: (reason: string) => void;
   onMute: (source: Source) => void;
   onUnmuteRequest: () => void;
+  onConnectionLost: () => void;
+  onRecordingHidden: () => void;
 }) {
   const [connection, setConnection] = useState({ ready: false, version: 0, error: '' });
   const [participants, setParticipants] = useState<Participant[]>([]);
@@ -52,11 +54,14 @@ export function useSignal(admission: Admission, callbacks: {
   const [locked, setLocked] = useState(admission.room.locked);
   const socketRef = useRef<RoomSocket | null>(null);
   const ready = useRef(false);
+  const recordingIndicator = useRef(false);
   const generation = useRef(0);
   const queue = useRef(Promise.resolve());
   const terminal = useEffectEvent((reason: string) => callbacks.onExit(reason));
   const mute = useEffectEvent((source: Source) => callbacks.onMute(source));
   const unmuteRequest = useEffectEvent(() => callbacks.onUnmuteRequest());
+  const connectionLost = useEffectEvent(() => callbacks.onConnectionLost());
+  const recordingHidden = useEffectEvent(() => callbacks.onRecordingHidden());
 
   const rememberMessage = useCallback((message: Message) => {
     setMessages(current => current.some(item => item.id === message.id) ? current : chronological([...current, message]));
@@ -74,38 +79,65 @@ export function useSignal(admission: Admission, callbacks: {
 
     function unavailable(error: string) {
       ready.current = false;
+      recordingIndicator.current = false;
       generation.current += 1;
       queue.current = Promise.resolve();
+      connectionLost();
       setConnection(current => ({ ...current, ready: false, error }));
+    }
+
+    function publishRecording(recording: boolean) {
+      recordingIndicator.current = recording;
+      setRecording(recording);
+      if (!recording) recordingHidden();
+    }
+
+    function closeRoom(reason: string) {
+      unavailable('');
+      terminal(reason);
+    }
+
+    function pageHidden() {
+      // A reload creates a new socket. End this socket's recording source before it can be restored.
+      socket.disconnect();
+    }
+
+    function pageRestored(event: PageTransitionEvent) {
+      if (event.persisted && !socket.active) socket.connect();
     }
 
     socket.on('room:state', state => {
       ready.current = true;
       setParticipants(state.participants);
       setMessages(chronological(state.messages));
-      setRecording(state.recording);
+      publishRecording(state.recording);
       setLocked(state.locked);
       setConnection(current => ({ ready: true, version: current.version + 1, error: '' }));
     });
     socket.on('room:participants', setParticipants);
     socket.on('chat:message', rememberMessage);
-    socket.on('room:recording', value => setRecording(value.recording));
+    socket.on('room:recording', value => publishRecording(value.recording));
     socket.on('room:locked', value => setLocked(value.locked));
     socket.on('room:muted', value => mute(value.source));
     socket.on('room:unmute-request', () => unmuteRequest());
-    socket.on('room:kicked', () => terminal('Вас видалено із зустрічі'));
-    socket.on('room:ended', () => terminal('Зустріч завершено для всіх'));
+    socket.on('room:kicked', () => closeRoom('Вас видалено із зустрічі'));
+    socket.on('room:ended', () => closeRoom('Зустріч завершено для всіх'));
     socket.on('disconnect', reason => {
-      if (reason === 'io server disconnect') terminal('Сесію кімнати закрито. Перевірте доступ до зустрічі.');
+      if (reason === 'io server disconnect') closeRoom('Сесію кімнати закрито. Перевірте доступ до зустрічі.');
       else unavailable('Відновлюємо зв’язок із чатом та учасниками…');
     });
     socket.on('connect_error', problem => {
-      if (!socket.active) terminal(problem.message || 'Сервер відхилив підключення до кімнати.');
+      if (!socket.active) closeRoom(problem.message || 'Сервер відхилив підключення до кімнати.');
       else unavailable('Встановлюємо зв’язок із чатом та учасниками…');
     });
+    window.addEventListener('pagehide', pageHidden);
+    window.addEventListener('pageshow', pageRestored);
     socket.connect();
     return () => {
+      window.removeEventListener('pagehide', pageHidden);
+      window.removeEventListener('pageshow', pageRestored);
       ready.current = false;
+      recordingIndicator.current = false;
       generation.current += 1;
       queue.current = Promise.resolve();
       socketRef.current = null;
@@ -129,10 +161,17 @@ export function useSignal(admission: Admission, callbacks: {
         throw new Error('Сервер не підтвердив дію. Перевірте стан кімнати перед повторною спробою.');
       }
       if (!response?.ok) throw new Error(response?.message || 'Сервер відхилив дію.');
+      if (!ready.current || !socket.connected || connectionGeneration !== generation.current) {
+        throw new Error('Зв’язок із кімнатою перервався. Повторіть дію після підключення.');
+      }
     });
     queue.current = wait.catch(() => {});
     return wait;
   }, []);
 
-  return { ...connection, participants, messages, recording, locked, rememberMessage, send };
+  const hasRecordingIndicator = useCallback(
+    () => ready.current && socketRef.current?.connected === true && recordingIndicator.current, [],
+  );
+
+  return { ...connection, participants, messages, recording, locked, rememberMessage, send, hasRecordingIndicator };
 }

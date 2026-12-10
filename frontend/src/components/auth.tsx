@@ -84,8 +84,8 @@ export function AuthScreen({ mode, token, returnTo }: { mode: Mode; token?: stri
   useEffect(() => {
     if (!accountEntry) return;
     const controller = new AbortController();
-    void api.me(controller.signal).then(() => {
-      if (!controller.signal.aborted) router.replace(destination);
+    void api.currentSession(controller.signal).then(user => {
+      if (user && !controller.signal.aborted) router.replace(destination);
     }).catch(() => {});
     return () => controller.abort();
   }, [accountEntry, destination, router]);

@@ -3,19 +3,13 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { ArrowDownRight, ArrowRight, Calendar, CalendarPlus, History, House, LogIn, LogOut, Plus, Settings, Video } from 'lucide-react';
-import { createContext, useContext, useEffect, useState } from 'react';
-import { api, errorMessage, isUnauthorized, type RoomInfo, type User } from '@/lib/api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, errorMessage, isUnauthorized, sessionChangedMessage, type RoomInfo, type User } from '@/lib/api';
 import { displayDate, roomPath } from '@/lib/presentation';
+import { observeSessionRecheck } from '@/lib/session-events';
+import { AccountContext, useAccount } from './account-context';
 import { Avatar, Brand, Loading, Notice, SkipLink } from './ui';
 import { InvitationDialog } from './meeting-forms';
-
-const AccountContext = createContext<{ user: User; setUser: (user: User) => void } | null>(null);
-
-export function useAccount() {
-  const context = useContext(AccountContext);
-  if (!context) throw new Error('Контекст профілю недоступний.');
-  return context;
-}
 
 const navigation = [
   { href: '/dashboard', text: 'Головна', icon: House },
@@ -27,21 +21,65 @@ const navigation = [
 
 export function DashboardShell({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [sessionError, setSessionError] = useState('');
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
   const [signingOut, setSigningOut] = useState(false);
   const pathname = usePathname();
   const router = useRouter();
+  const expected = useRef<string | null>(null);
+  const conflicted = useRef(false);
+
+  const invalidateSession = useCallback(() => {
+    conflicted.current = true;
+    setUser(null);
+    setChecking(false);
+    setSessionError(sessionChangedMessage);
+  }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void api.me(controller.signal).then(setUser).catch(problem => {
-      if (controller.signal.aborted) return;
-      if (isUnauthorized(problem)) router.replace('/');
-      else setError(errorMessage(problem));
-    });
-    return () => controller.abort();
-  }, [retry, router]);
+    let pending: AbortController | undefined;
+    async function check() {
+      if (conflicted.current) return;
+      pending?.abort();
+      const request = new AbortController();
+      pending = request;
+      setChecking(true);
+      try {
+        const current = await api.currentSession(request.signal);
+        if (request.signal.aborted || conflicted.current) return;
+        if (expected.current && current?.id !== expected.current) {
+          invalidateSession();
+          return;
+        }
+        if (!current) {
+          router.replace('/');
+          return;
+        }
+        expected.current = current.id;
+        setSessionError('');
+        setUser(current);
+      } catch (problem) {
+        if (request.signal.aborted || conflicted.current) return;
+        setUser(null);
+        setSessionError(errorMessage(problem));
+      } finally {
+        if (!request.signal.aborted) setChecking(false);
+      }
+    }
+    const unsubscribe = observeSessionRecheck(() => void check());
+    void check();
+    return () => { pending?.abort(); unsubscribe(); };
+  }, [invalidateSession, retry, router]);
+
+  function reloadAccount() {
+    expected.current = null;
+    conflicted.current = false;
+    setChecking(true);
+    setSessionError('');
+    setRetry(value => value + 1);
+  }
 
   async function logout() {
     setSigningOut(true);
@@ -57,14 +95,17 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   }
 
   if (!user) return <main id="main" tabIndex={-1} className="center-main">
-    {error ? <section className="card center-card form">
-      <Notice>{error}</Notice>
-      <button className="button" onClick={() => { setError(''); setRetry(value => value + 1); }}>Спробувати ще раз</button>
+    {sessionError && !checking ? <section className="card center-card form">
+      <Notice>{sessionError}</Notice>
+      <button className="button" onClick={reloadAccount}>Оновити дані</button>
     </section> : <Loading label="Відкриваємо особистий кабінет…" />}
   </main>;
 
-  return <AccountContext value={{ user, setUser }}>
-    <div className="dashboard">
+  return <AccountContext value={{ user, invalidateSession, setUser: updated => {
+    if (!conflicted.current && expected.current === updated.id) setUser(updated);
+  } }}>
+    {checking && <Loading label="Перевіряємо обліковий запис…" />}
+    <div className="dashboard" hidden={checking}>
       <header className="desk-header"><SkipLink /><div className="wrap desk-header-inner">
         <Brand href="/dashboard" />
         <nav className="desk-nav" aria-label="Особистий кабінет">
@@ -94,6 +135,7 @@ function formatStart(room: RoomInfo) {
 }
 
 export function DashboardMeetings({ view }: { view: View }) {
+  const { user } = useAccount();
   const router = useRouter();
   const [rooms, setRooms] = useState<RoomInfo[] | null>(null);
   const [error, setError] = useState('');
@@ -163,6 +205,6 @@ export function DashboardMeetings({ view }: { view: View }) {
         <p>{view === 'history' ? 'Тут з’являться завершені зустрічі.' : 'Створіть швидку зустріч або заплануйте її на зручний час.'}</p>
       </div>}
     </section>
-    {invite && <InvitationDialog room={invite.room} returnFocus={invite.trigger} onClose={() => setInvite(null)} />}
+    {invite && <InvitationDialog room={invite.room} expectedUserId={user.id} returnFocus={invite.trigger} onClose={() => setInvite(null)} />}
   </>;
 }

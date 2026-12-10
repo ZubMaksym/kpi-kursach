@@ -1,42 +1,56 @@
 'use client';
 
 import { Download, Trash2, VideoOff } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { deleteRecording, downloadRecording, listRecordings, type LocalRecording } from '@/lib/recordings';
+import { useEffect, useRef, useState } from 'react';
+import { ApiError, errorMessage, isSessionConflict } from '@/lib/api';
+import { deleteRecording, downloadSavedRecording, listRecordings, type RecordingSummary } from '@/lib/recordings';
 import { displayBytes, displayDate } from '@/lib/presentation';
-import { useAccount } from './dashboard';
+import { useAccount } from './account-context';
 import { Modal } from './forms';
 import { Loading, Notice } from './ui';
 
 export function Recordings() {
-  const { user } = useAccount();
-  const [records, setRecords] = useState<LocalRecording[] | null>(null);
+  const { user, invalidateSession } = useAccount();
+  const [records, setRecords] = useState<RecordingSummary[] | null>(null);
   const [error, setError] = useState('');
-  const [selection, setSelection] = useState<LocalRecording | null>(null);
-  const [deleting, setDeleting] = useState(false);
+  const [selection, setSelection] = useState<RecordingSummary | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const action = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    let active = true;
-    void listRecordings(user.id).then(result => {
-      if (active) setRecords(result);
-    }).catch(() => {
-      if (active) setError('Не вдалося відкрити локальні записи в цьому браузері.');
+    const request = new AbortController();
+    void listRecordings(user.id, request.signal).then(result => {
+      if (!request.signal.aborted) setRecords(result);
+    }).catch(problem => {
+      if (request.signal.aborted) return;
+      if (isSessionConflict(problem)) invalidateSession();
+      else setError(problem instanceof ApiError ? errorMessage(problem) : 'Не вдалося відкрити локальні записи.');
     });
-    return () => { active = false; };
-  }, [user.id]);
+    return () => { request.abort(); action.current?.abort(); };
+  }, [invalidateSession, retry, user.id]);
 
-  async function remove(record: LocalRecording) {
-    setDeleting(true);
+  async function run(operation: (signal: AbortSignal) => Promise<void>) {
+    if (action.current) return;
+    const request = new AbortController();
+    action.current = request;
+    setBusy(true);
     setError('');
     try {
-      await deleteRecording(record.id);
-      setRecords(current => current?.filter(item => item.id !== record.id) ?? []);
-      setSelection(null);
-    } catch {
-      setError('Не вдалося видалити запис. Спробуйте ще раз.');
-      setSelection(null);
+      await operation(request.signal);
+    } catch (problem) {
+      if (request.signal.aborted) return;
+      if (isSessionConflict(problem)) invalidateSession();
+      else {
+        setError(errorMessage(problem));
+        if (problem instanceof ApiError) setRecords(null);
+      }
     } finally {
-      setDeleting(false);
+      action.current = null;
+      if (!request.signal.aborted) {
+        setSelection(null);
+        setBusy(false);
+      }
     }
   }
 
@@ -47,20 +61,29 @@ export function Recordings() {
       {records?.length ? <div className="table-scroll stack-wrapper"><table className="data-table stack-table recordings-table">
         <thead><tr><th scope="col">Конференція</th><th scope="col">Дата запису</th><th scope="col">Розмір</th><th scope="col" className="row-actions">Дії</th></tr></thead>
         <tbody>{records.map(record => <tr key={record.id}>
-          <td className="row-label">{record.title}</td><td data-label="Дата запису">{displayDate(record.startedAt)}</td><td data-label="Розмір">{displayBytes(record.file.size)}</td>
+          <td className="row-label">{record.title}</td><td data-label="Дата запису">{displayDate(record.startedAt)}</td><td data-label="Розмір">{displayBytes(record.size)}</td>
           <td className="row-actions">
-            <button className="button button-small button-outline" onClick={() => downloadRecording(record)}><Download size={15} /> Завантажити</button>
-            <button className="button button-small button-danger-outline" onClick={() => setSelection(record)}
+            <button className="button button-small button-outline" disabled={busy}
+              onClick={() => void run(signal => downloadSavedRecording(record.id, user.id, signal))}><Download size={15} /> Завантажити</button>
+            <button className="button button-small button-danger-outline" disabled={busy} onClick={() => setSelection(record)}
               aria-label={`Видалити запис ${record.title}`}><Trash2 size={15} /></button>
           </td>
         </tr>)}</tbody>
       </table></div> : records ? <div className="empty"><VideoOff /><h3>Ще немає записів</h3>
-        <p>Після зупинки запису тут з’явиться відео конференції.</p></div> : !error && <Loading />}
+        <p>Після зупинки запису тут з’явиться відео конференції.</p></div> : error
+        ? <div className="actions"><button className="button button-outline" onClick={() => {
+          setError('');
+          setRetry(value => value + 1);
+        }}>Повторити перевірку</button></div>
+        : <Loading />}
     </section>
-    {selection && <Modal title="Видалити локальний запис?" onClose={() => { if (!deleting) setSelection(null); }}>
+    {selection && <Modal title="Видалити локальний запис?" onClose={() => { if (!busy) setSelection(null); }}>
       <div className="form"><p>{selection.title}</p><div className="actions actions-end">
-        <button className="button" disabled={deleting} onClick={() => setSelection(null)}>Скасувати</button>
-        <button className="button button-danger" disabled={deleting} onClick={() => void remove(selection)}>Видалити</button>
+        <button className="button" disabled={busy} onClick={() => setSelection(null)}>Скасувати</button>
+        <button className="button button-danger" disabled={busy} onClick={() => void run(async signal => {
+          await deleteRecording(selection.id, user.id, signal);
+          if (!signal.aborted) setRecords(current => current?.filter(item => item.id !== selection.id) ?? []);
+        })}>Видалити</button>
       </div></div>
     </Modal>}
   </>;

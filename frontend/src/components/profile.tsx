@@ -3,14 +3,13 @@
 import { useRouter } from 'next/navigation';
 import { Save, Upload } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
-import { api, errorMessage, isUnauthorized } from '@/lib/api';
-import { useAccount } from './dashboard';
+import { api, errorMessage, isSessionConflict, isUnauthorized } from '@/lib/api';
+import { useAccount } from './account-context';
 import { Modal, PasswordField } from './forms';
 import { Avatar, Notice } from './ui';
 
 export function Profile() {
-  const { user, setUser } = useAccount();
-  const router = useRouter();
+  const { user, setUser, invalidateSession } = useAccount();
   const [name, setName] = useState(user.name);
   const [file, setFile] = useState<File | null>(null);
   const [fileVersion, setFileVersion] = useState(0);
@@ -21,7 +20,7 @@ export function Profile() {
   const [showDelete, setShowDelete] = useState(false);
 
   function report(problem: unknown) {
-    if (isUnauthorized(problem)) router.replace('/');
+    if (isUnauthorized(problem) || isSessionConflict(problem)) invalidateSession();
     else setError(errorMessage(problem));
   }
 
@@ -35,7 +34,7 @@ export function Profile() {
     setError('');
     setStatus('');
     try {
-      const updated = await api.updateProfile(name.trim());
+      const updated = await api.updateProfile(user.id, name.trim());
       setUser(updated);
       setName(updated.name);
       setStatus('Ім’я збережено.');
@@ -57,7 +56,7 @@ export function Profile() {
     setError('');
     setSavingAvatar(true);
     try {
-      setUser(await api.uploadAvatar(file));
+      setUser(await api.uploadAvatar(user.id, file));
       setFile(null);
       setFileVersion(value => value + 1);
       setStatus('Аватар оновлено.');
@@ -102,6 +101,7 @@ export function Profile() {
 
 function DeleteProfileDialog({ onClose }: { onClose: () => void }) {
   const router = useRouter();
+  const { user, invalidateSession } = useAccount();
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -111,10 +111,11 @@ function DeleteProfileDialog({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setError('');
     try {
-      await api.deleteProfile(password);
+      await api.deleteProfile(user.id, password);
       router.replace('/');
     } catch (problem) {
-      setError(errorMessage(problem));
+      if (isUnauthorized(problem) || isSessionConflict(problem)) invalidateSession();
+      else setError(errorMessage(problem));
       setBusy(false);
     }
   }

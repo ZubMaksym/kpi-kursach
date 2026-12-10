@@ -25,10 +25,14 @@ export async function removeTestAccount(client: APIRequestContext, info: TestInf
   await provision(info, () => client.delete('/api/users/me', { data: { password: currentPassword } }));
 }
 
+export function registerTestAccount(client: APIRequestContext, info: TestInfo, name: string) {
+  const data = { email: testEmail(), name, password };
+  return provision(info, () => client.post('/api/auth/register', { data }));
+}
+
 export const test = base.extend<{ owner: APIRequestContext }>({
   owner: async ({ request }, use, info) => {
-    const data = { email: testEmail(), name: 'Організатор', password };
-    await provision(info, () => request.post('/api/auth/register', { data }));
+    await registerTestAccount(request, info, 'Організатор');
     try {
       await use(request);
     } finally {

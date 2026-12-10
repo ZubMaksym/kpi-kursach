@@ -8,7 +8,9 @@ import { test } from 'node:test';
 import { NestFactory } from '@nestjs/core';
 import { io, type Socket } from 'socket.io-client';
 import { AppModule } from '../src/app.module';
+import { PrismaService } from '../src/common/prisma';
 import { configureApp } from '../src/main';
+import { RoomAccess } from '../src/room/room-access';
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const appOrigin = 'http://localhost:3001';
@@ -137,26 +139,200 @@ test('PostgreSQL, HTTP, Socket.IO та проксі LiveKit', { skip: !databaseU
   const path = `/api/rooms/${room.code}`;
   assert.equal((await guest(`${path}/join`, { body: { name: 'Марія', password: 'invalid' } })).status, 403);
   const host = await payload(await owner(`${path}/join`, { body: {} }), 201);
-  const member = await payload(await guest(`${path}/join`, { body: { name: 'Марія', password: room.password } }), 201);
+  const member = await payload(await guest(`${path}/join`, {
+    body: { name: 'Марія', password: room.password }, headers: expectedAccount('guest'),
+  }), 201);
+  assert.equal(member.participant.name, 'Марія');
   assert.equal((await owner(`${path}/invite`, { body: { email: 'guest@example.test', password: 'invalid' } })).status, 400);
   assert.equal((await owner(`${path}/invite`, { body: { email: 'guest@example.test', password: room.password } })).status, 201);
   assert.ok(mail.some(body => body.includes(room.code)));
 
-  const connect = (token: string) => {
-    const socket = io(base, { auth: { token }, transports: ['websocket'], reconnection: false, autoConnect: false, forceNew: true });
+  await t.test('QA-01/03: очікуваний акаунт перевіряється до змін профілю, кімнати, запрошення та входу', async () => {
+    const changed = requestClient(base);
+    const newUser = await payload(await changed('/api/auth/register', {
+      body: { name: 'Інший організатор', email: `other-${unique}@example.test`, password: initialPassword },
+    }), 201);
+    const stale = expectedAccount(ownerProfile.id);
+    const current = expectedAccount(newUser.id);
+    const newRoom = await payload(await changed('/api/rooms', { body: meeting, headers: current }), 201);
+    const sent = mail.length;
+
+    await accountConflict(await changed('/api/users/me', {
+      method: 'PATCH', body: { name: 'Не змінювати' }, headers: stale,
+    }));
+    await accountConflict(await changed('/api/users/me/avatar', { body: new FormData(), headers: stale }));
+    await accountConflict(await changed('/api/users/me', {
+      method: 'DELETE', body: { password: initialPassword }, headers: stale,
+    }));
+    await accountConflict(await changed('/api/rooms', { body: meeting, headers: stale }));
+    await accountConflict(await changed(`/api/rooms/${newRoom.code}/invite`, {
+      body: { email: 'stale@example.test' }, headers: stale,
+    }));
+    await accountConflict(await changed(`${path}/join`, {
+      body: { name: 'Гість із відкритої форми', password: room.password }, headers: expectedAccount('guest'),
+    }));
+
+    const noSession = requestClient(base);
+    await accountConflict(await noSession('/api/users/me', {
+      method: 'PATCH', body: { name: 'Після виходу' }, headers: stale,
+    }));
+    assert.equal((await noSession('/api/users/me', {
+      method: 'PATCH', body: { name: 'Перевірка авторизації' }, headers: expectedAccount('guest'),
+    })).status, 401);
+    const guestConflict = await noSession(`${path}/join`, { body: { name: 'Гість' }, headers: stale });
+    assert.equal(guestConflict.headers.has('set-cookie'), false);
+    await accountConflict(guestConflict);
+
+    assert.deepEqual(await payload(await changed('/api/users/me'), 200), newUser);
+    const createdRooms = await payload(await changed('/api/rooms'), 200);
+    assert.deepEqual(createdRooms.map(({ code }: { code: string }) => code), [newRoom.code]);
+    assert.equal(mail.length, sent);
+    const db = app.get(PrismaService);
+    assert.equal(await db.roomMember.count({ where: { userId: newUser.id, room: { code: room.code } } }), 0);
+
+    const updated = await payload(await changed('/api/users/me', {
+      method: 'PATCH', body: { name: 'Підтверджене ім’я' }, headers: current,
+    }), 200);
+    assert.equal(updated.name, 'Підтверджене ім’я');
+    const authenticatedJoin = await payload(await changed(`${path}/join`, {
+      body: { password: room.password }, headers: current,
+    }), 201);
+    assert.equal(authenticatedJoin.participant.name, updated.name);
+    assert.equal((await changed('/api/users/me', {
+      method: 'DELETE', body: { password: initialPassword }, headers: current,
+    })).status, 200);
+  });
+
+  const connect = (token: string, origin = base) => {
+    const socket = io(origin, { auth: { token }, transports: ['websocket'], reconnection: false, autoConnect: false, forceNew: true });
     sockets.push(socket);
     const state = stateOf(socket);
     socket.connect();
     return { socket, state };
   };
-  const h = connect(host.roomToken);
+  let h = connect(host.roomToken);
   const g = connect(member.roomToken);
   assert.deepEqual((await h.state).messages, []);
   assert.deepEqual((await g.state).messages, []);
   assert.equal((await command(g.socket, 'moderation:end')).ok, false);
   assert.equal((await command(g.socket, 'moderation:recording', { recording: true })).ok, false);
+  const recorder = requestClient(base);
+  const recorderAdmission = async () => {
+    await payload(await recorder('/api/auth/login', { body: { email, password: initialPassword } }), 200);
+    return payload(await recorder(`${path}/join`, { body: {} }), 201);
+  };
+
+  await t.test('QA-04: обидва порядки зупинки, повторний stop та пізній вхід', async () => {
+    const secondAdmission = await recorderAdmission();
+    const second = connect(secondAdmission.roomToken);
+    assert.equal((await second.state).recording, false);
+    const transitions: boolean[] = [];
+    const listen = (value: { recording: boolean }) => transitions.push(value.recording);
+    g.socket.on('room:recording', listen);
+    try {
+      for (const [first, last] of [[h.socket, second.socket], [second.socket, h.socket]]) {
+        transitions.length = 0;
+        await setRecording(first, true);
+        await setRecording(last, true);
+        await setRecording(first, false);
+        await setRecording(first, false);
+        const lateGuest = requestClient(base);
+        const admission = await payload(await lateGuest(`${path}/join`, {
+          body: { name: 'Пізній гість', password: room.password }, headers: expectedAccount('guest'),
+        }), 201);
+        const lateSocket = connect(admission.roomToken);
+        assert.equal((await lateSocket.state).recording, true);
+        const stopped = socketEvent(lateSocket.socket, 'room:recording');
+        await setRecording(last, false);
+        assert.deepEqual(await stopped, { recording: false });
+        lateSocket.socket.disconnect();
+        // The acknowledgement on the observer transport follows any preceding broadcasts.
+        await command(g.socket, 'media:state', { mic: false, camera: false });
+        assert.deepEqual(transitions, [true, false]);
+      }
+    } finally {
+      g.socket.off('room:recording', listen);
+      second.socket.disconnect();
+    }
+  });
+
+  await t.test('QA-04: від’єднання і відкликання джерела зберігають інший активний запис', async () => {
+    const admission = await payload(await recorder(`${path}/join`, { body: {} }), 201);
+    let second = connect(admission.roomToken);
+    await second.state;
+    await setRecording(h.socket, true);
+    await setRecording(second.socket, true);
+    const departure = socketEvent(g.socket, 'room:participants');
+    second.socket.disconnect();
+    await departure;
+    second = connect(admission.roomToken);
+    assert.equal((await second.state).recording, true);
+    await setRecording(second.socket, true);
+
+    const revoked = socketEvent(second.socket, 'room:kicked');
+    assert.equal((await recorder('/api/auth/logout', { body: {} })).status, 200);
+    await revoked;
+    const observer = connect(member.roomToken);
+    assert.equal((await observer.state).recording, true);
+    const cleared = socketEvent(observer.socket, 'room:recording');
+    await setRecording(h.socket, false);
+    assert.deepEqual(await cleared, { recording: false });
+    observer.socket.disconnect();
+
+    const lastAdmission = await recorderAdmission();
+    const last = connect(lastAdmission.roomToken);
+    await last.state;
+    const restarted = socketEvent(g.socket, 'room:recording');
+    await setRecording(last.socket, true);
+    assert.deepEqual(await restarted, { recording: true });
+    const lastCleared = socketEvent(g.socket, 'room:recording');
+    assert.equal((await recorder('/api/auth/logout', { body: {} })).status, 200);
+    assert.deepEqual(await lastCleared, { recording: false });
+  });
+
+  await t.test('P2: швидке перепідключення зі старим токеном не успадковує запис', async () => {
+    const started = socketEvent(g.socket, 'room:recording');
+    await setRecording(h.socket, true);
+    assert.deepEqual(await started, { recording: true });
+    const cleared = socketEvent(g.socket, 'room:recording');
+    h.socket.disconnect();
+    h = connect(host.roomToken);
+    assert.deepEqual(await cleared, { recording: false });
+    const observer = connect(member.roomToken);
+    assert.equal((await observer.state).recording, false);
+    await h.state;
+    observer.socket.disconnect();
+  });
+
+  await t.test('P2: від’єднання під час перевірки start не залишає фантомного запису', async race => {
+    const access = app.get(RoomAccess);
+    const authorize = access.authorize.bind(access);
+    const entered = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    race.after(() => released.resolve());
+    let pause = true;
+    race.mock.method(access, 'authorize', async (credentials: Parameters<RoomAccess['authorize']>[0]) => {
+      const actor = await authorize(credentials);
+      if (pause && credentials.memberId === host.participant.id) {
+        pause = false;
+        entered.resolve();
+        await released.promise;
+      }
+      return actor;
+    });
+    const pending = command(h.socket, 'moderation:recording', { recording: true }).catch(() => null);
+    await entered.promise;
+    const departure = socketEvent(g.socket, 'room:participants');
+    h.socket.disconnect();
+    await departure;
+    h = connect(host.roomToken);
+    released.resolve();
+    assert.equal((await h.state).recording, false);
+    assert.equal((await pending)?.ok ?? false, false);
+  });
+
   const recording = socketEvent(g.socket, 'room:recording');
-  assert.equal((await command(h.socket, 'moderation:recording', { recording: true })).ok, true);
+  await setRecording(h.socket, true);
   assert.deepEqual(await recording, { recording: true });
   assert.equal((await command(h.socket, 'moderation:kick', { id: host.participant.id })).ok, false);
   assert.equal((await command(h.socket, 'moderation:lock', { locked: true })).ok, true);
@@ -232,6 +408,32 @@ test('PostgreSQL, HTTP, Socket.IO та проксі LiveKit', { skip: !databaseU
   assert.equal((await validate(otherMember.livekitToken)).status, 401);
   assert.equal((await owner('/api/auth/login', { body: { email, password: initialPassword } })).status, 401);
   assert.equal((await owner('/api/auth/login', { body: { email, password: changedPassword } })).status, 200);
+  await t.test('P2: новий екземпляр NestJS не відновлює запис із PostgreSQL', async restart => {
+    const rebootRoom = await payload(await owner('/api/rooms', { body: meeting }), 201);
+    const ownerAdmission = await payload(await owner(`/api/rooms/${rebootRoom.code}/join`, { body: {} }), 201);
+    const before = connect(ownerAdmission.roomToken);
+    await before.state;
+    await setRecording(before.socket, true);
+    const db = app.get(PrismaService);
+    await db.$executeRaw`UPDATE "Room" SET "recording" = true WHERE "code" = ${rebootRoom.code}`;
+
+    const fresh = await NestFactory.create(AppModule, { logger: false, abortOnError: false });
+    const freshSockets: Socket[] = [];
+    restart.after(async () => {
+      before.socket.disconnect();
+      freshSockets.forEach(socket => socket.disconnect());
+      await fresh.close();
+    });
+    configureApp(fresh);
+    await fresh.listen(0, '127.0.0.1');
+    const after = connect(ownerAdmission.roomToken, address(fresh.getHttpServer()));
+    freshSockets.push(after.socket);
+    assert.equal((await after.state).recording, false);
+    assert.deepEqual(
+      await db.$queryRaw`SELECT "recording" FROM "Room" WHERE "code" = ${rebootRoom.code}`,
+      [{ recording: true }],
+    );
+  });
   assert.equal((await owner('/api/users/me', { method: 'DELETE', body: { password: changedPassword } })).status, 200);
   assert.equal((await owner('/api/users/me')).status, 401);
 });
@@ -274,6 +476,20 @@ function socketEvent(socket: Socket, name: string) {
 
 async function command(socket: Socket, event: string, input = {}): Promise<Ack> {
   return socket.timeout(4000).emitWithAck(event, input);
+}
+
+async function setRecording(socket: Socket, recording: boolean) {
+  assert.deepEqual(await command(socket, 'moderation:recording', { recording }), { ok: true });
+}
+
+function expectedAccount(id: string) {
+  return { 'X-Expected-User-Id': id };
+}
+
+async function accountConflict(response: Response) {
+  assert.deepEqual(await payload(response, 409), {
+    message: 'Обліковий запис змінився. Оновіть сторінку та перевірте дані.',
+  });
 }
 
 function requestClient(base: string) {

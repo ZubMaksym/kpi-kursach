@@ -8,6 +8,8 @@
 - `POST /auth/logout {}`, `POST /auth/forgot-password {email}`, `POST /auth/reset-password {token,password}`. Посилання з листа веде на `/reset-password?token=...`.
 - `GET /users/me`, `PATCH /users/me {name}`, `POST /users/me/avatar` (multipart поле file, PNG/JPEG/WebP до 2 MiB) повертають User = `{id,name,email,avatarUrl:string|null}`. GET без сесії повертає 401. DELETE /users/me з JSON {password} видаляє профіль.
 
+У запитах зміни імені, аватара, видалення профілю, створення кімнати, надсилання запрошення й приєднання клієнт передає `X-Expected-User-Id`. Значенням є ID користувача, для якого відкрили форму, або `guest` для гостьового входу. Сервер визначає акаунт за cookie та відхиляє розбіжність з HTTP 409 до виконання дії. На захищених маршрутах за відсутності чинного токена Nginx може відхилити запит з HTTP 401 ще до цієї перевірки. Заголовок не надає прав і залишається необов’язковим для сумісності з попередніми API-клієнтами. Після конфлікту користувач має переглянути актуальні дані й підтвердити дію повторно.
+
 ## Кімнати
 
 Room = `{code,title,startsAt:string|null,endedAt:string|null,allowGuests:boolean,hasPassword:boolean,isHost:boolean,inviteUrl:string}`. Посилання веде на `/rooms/{code}`. Відсутність startsAt означає швидку зустріч. Організатор одночасно є модератором.
@@ -27,6 +29,8 @@ Socket.IO на `/socket.io`, namespace за замовчуванням, auth `{t
 - Клієнт → сервер з callback `{ok:boolean,message?:string}`: `media:state {mic:boolean,camera:boolean}`, `chat:send {text}` (1–2000 символів), `moderation:mute {id,source:'mic'|'camera'}`, `moderation:mute-all {}`, `moderation:request-unmute {id}`, `moderation:kick {id}`, `moderation:end {}`, `moderation:recording {recording:boolean}`. Модерація лише для організатора з серверною перевіркою, захист організатора від видалення. Запис на пристрої організатора через MediaRecorder з видимим індикатором для всіх. Звичайний вихід закриває обидва з'єднання.
 
 Поле `locked:boolean` у Room та room:state відображає блокування входу з рис. 4.6. Команда організатора `moderation:lock {locked:boolean}` транслює `room:locked {locked:boolean}`. Коли вхід заблоковано, нові запити на приєднання від неорганізаторів отримують 403, чинні сесії зберігаються.
+
+Кожне підключення організатора керує власним локальним записом. `room:state.recording` і `room:recording.recording` мають значення `true`, доки хоча б одне активне підключення оголошує запис. Повторна зупинка того самого джерела не впливає на інші. Від’єднання або відкликання доступу прибирає джерело, повторний вхід не продовжує його автоматично. Сервер зберігає цей стан у пам’яті одного екземпляра Signaling Gateway. Стара колонка `Room.recording` залишається для сумісності й не визначає індикатор.
 
 ## Змінні сервера
 

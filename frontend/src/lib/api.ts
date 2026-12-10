@@ -1,3 +1,5 @@
+import { announceSessionChange } from './session-events';
+
 export type User = { id: string; name: string; email: string; avatarUrl: string | null };
 
 export type RoomInfo = {
@@ -53,6 +55,12 @@ export function isUnauthorized(error: unknown) {
   return error instanceof ApiError && error.status === 401;
 }
 
+export const sessionChangedMessage = 'Обліковий запис змінився. Оновіть сторінку та перевірте дані.';
+
+export function isSessionConflict(error: unknown) {
+  return error instanceof ApiError && error.status === 409;
+}
+
 async function request(path: string, init?: RequestInit) {
   let response: Response;
   try {
@@ -78,47 +86,82 @@ async function json<Result>(path: string, init?: RequestInit): Promise<Result> {
   }
 }
 
-function send<Result>(path: string, payload: object, method = 'POST') {
+function send<Result>(
+  path: string, payload: object, { method = 'POST', expectedUserId, signal }: {
+    method?: string; expectedUserId?: string; signal?: AbortSignal;
+  } = {},
+) {
+  const headers = new Headers({ 'Content-Type': 'application/json' });
+  if (expectedUserId !== undefined) headers.set('X-Expected-User-Id', expectedUserId);
   return json<Result>(path, {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(payload),
+    signal,
   });
 }
 
-function upload<Result>(path: string, file: File, token?: string, signal?: AbortSignal) {
+function upload<Result>(path: string, file: File, headers: HeadersInit, signal?: AbortSignal) {
   const body = new FormData();
   body.set('file', file);
   return json<Result>(path, {
     method: 'POST',
     body,
     signal,
-    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    headers,
   });
 }
 
 const room = (code: string) => `/rooms/${encodeURIComponent(code)}`;
 
+async function sessionMutation<Result>(operation: Promise<Result>) {
+  const result = await operation;
+  announceSessionChange();
+  return result;
+}
+
+async function currentSession(signal?: AbortSignal) {
+  try {
+    const user = await json<User>('/users/me', { signal });
+    if (!user || typeof user.id !== 'string' || !user.id || typeof user.name !== 'string'
+      || typeof user.email !== 'string' || (user.avatarUrl !== null && typeof user.avatarUrl !== 'string')) {
+      throw new ApiError(200, 'Не вдалося підтвердити обліковий запис. Спробуйте ще раз.');
+    }
+    return user;
+  } catch (error) {
+    if (isUnauthorized(error)) return null;
+    throw error;
+  }
+}
+
+export async function verifySession(expectedUserId: string | null, signal?: AbortSignal) {
+  const user = await currentSession(signal);
+  signal?.throwIfAborted();
+  if ((user?.id ?? null) !== expectedUserId) throw new ApiError(409, sessionChangedMessage);
+}
+
 export const api = {
-  login: (email: string, password: string) => send<User>('/auth/login', { email, password }),
-  register: (name: string, email: string, password: string) => send<User>('/auth/register', { name, email, password }),
-  logout: () => send<Ok>('/auth/logout', {}),
+  login: (email: string, password: string) => sessionMutation(send<User>('/auth/login', { email, password })),
+  register: (name: string, email: string, password: string) => sessionMutation(send<User>('/auth/register', { name, email, password })),
+  logout: () => sessionMutation(send<Ok>('/auth/logout', {})),
   forgotPassword: (email: string) => send<Ok>('/auth/forgot-password', { email }),
-  resetPassword: (token: string, password: string) => send<Ok>('/auth/reset-password', { token, password }),
-  me: (signal?: AbortSignal) => json<User>('/users/me', { signal }),
-  updateProfile: (name: string) => send<User>('/users/me', { name }, 'PATCH'),
-  uploadAvatar: (file: File) => upload<User>('/users/me/avatar', file),
-  deleteProfile: (password: string) => send<Ok>('/users/me', { password }, 'DELETE'),
+  resetPassword: (token: string, password: string) => sessionMutation(send<Ok>('/auth/reset-password', { token, password })),
+  currentSession,
+  updateProfile: (expectedUserId: string, name: string) => send<User>('/users/me', { name }, { method: 'PATCH', expectedUserId }),
+  uploadAvatar: (expectedUserId: string, file: File) =>
+    upload<User>('/users/me/avatar', file, { 'X-Expected-User-Id': expectedUserId }),
+  deleteProfile: (expectedUserId: string, password: string) =>
+    sessionMutation(send<Ok>('/users/me', { password }, { method: 'DELETE', expectedUserId })),
   listRooms: (signal?: AbortSignal) => json<RoomInfo[]>('/rooms', { signal }),
   getRoom: (code: string, signal?: AbortSignal) => json<RoomInfo>(room(code), { signal }),
-  createRoom: (input: { title: string; startsAt?: string; allowGuests: boolean; generatePassword: boolean }) =>
-    send<CreatedRoom>('/rooms', input),
-  invite: (code: string, email: string, password?: string) =>
-    send<Ok>(`${room(code)}/invite`, { email, password }),
-  join: (code: string, input: { name?: string; password?: string }) =>
-    send<Admission>(`${room(code)}/join`, input),
+  createRoom: (expectedUserId: string, input: { title: string; startsAt?: string; allowGuests: boolean; generatePassword: boolean }) =>
+    send<CreatedRoom>('/rooms', input, { expectedUserId }),
+  invite: (expectedUserId: string, code: string, email: string, password?: string) =>
+    send<Ok>(`${room(code)}/invite`, { email, password }, { expectedUserId }),
+  join: (expectedUserId: string | null, code: string, input: { name?: string; password?: string }, signal?: AbortSignal) =>
+    send<Admission>(`${room(code)}/join`, input, { expectedUserId: expectedUserId ?? 'guest', signal }),
   uploadRoomFile: (code: string, file: File, token: string, signal?: AbortSignal) =>
-    upload<Message>(`${room(code)}/files`, file, token, signal),
+    upload<Message>(`${room(code)}/files`, file, { Authorization: `Bearer ${token}` }, signal),
   async downloadRoomFile(code: string, id: string, token: string, signal?: AbortSignal) {
     const response = await request(`${room(code)}/files/${encodeURIComponent(id)}`, {
       headers: { Authorization: `Bearer ${token}` },

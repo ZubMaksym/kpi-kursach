@@ -44,3 +44,16 @@ export function explainMediaError(error: unknown) {
   }
   return 'Не вдалося ввімкнути пристрій. Перевірте налаштування або продовжте без нього.';
 }
+
+export function parseLocalDateTime(value: string): Date | null {
+  const parts = /^(\d{4,})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(value);
+  if (!parts) return null;
+  const [, year, month, day, hour, minute, second = '0', fraction = ''] = parts;
+  const result = new Date(value);
+  // Date normalizes a skipped daylight-saving hour. Accept only the wall time entered.
+  if (result.getFullYear() !== Number(year) || result.getMonth() + 1 !== Number(month)
+    || result.getDate() !== Number(day) || result.getHours() !== Number(hour)
+    || result.getMinutes() !== Number(minute) || result.getSeconds() !== Number(second)
+    || result.getMilliseconds() !== Number(fraction.padEnd(3, '0'))) return null;
+  return result;
+}

@@ -25,6 +25,7 @@ type SocketData = {
   rate?: { until: number; count: number };
   pending?: number;
   expiry?: NodeJS.Timeout;
+  revoked?: true;
 };
 type RoomSocket = Socket<any, any, any, SocketData>;
 type Action = (actor: AdmittedMember) => unknown | Promise<unknown>;
@@ -33,7 +34,7 @@ type Action = (actor: AdmittedMember) => unknown | Promise<unknown>;
 export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect, OnModuleDestroy {
   @WebSocketServer()
   private server!: Server<any, any, any, SocketData>;
-  private readonly recordingTimers = new Map<string, NodeJS.Timeout>();
+  private readonly recordingSources = new Map<string, Set<string>>();
 
   constructor(
     private readonly settings: Settings,
@@ -50,6 +51,9 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
   };
 
   private readonly revoke = (request: Revocation) => {
+    const entireRoom = 'code' in request && !request.memberId;
+    if (entireRoom) this.recordingSources.delete(request.code);
+
     const changed = new Set<string>();
     for (const socket of this.server.sockets.sockets.values()) {
       const credentials = socket.data.credentials;
@@ -59,13 +63,14 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
         : credentials.sessionId !== null && request.sessionIds.includes(credentials.sessionId);
       if (!matches) continue;
 
-      socket.emit('code' in request && !request.memberId ? 'room:ended' : 'room:kicked', {});
+      socket.data.revoked = true;
+      socket.emit(entireRoom ? 'room:ended' : 'room:kicked', {});
       void socket.leave(channel(credentials.code));
+      this.updateRecording(credentials.code, socket.id, false);
       changed.add(credentials.code);
       setTimeout(() => socket.disconnect(true), 250).unref();
     }
     for (const code of changed) this.broadcastParticipants(code);
-    if ('code' in request && !request.memberId) this.cancelRecordingStop(request.code);
   };
 
   afterInit() {
@@ -95,18 +100,16 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
       await this.access.exclusive(credentials.code, async () => {
         const { room, member, isHost } = await this.access.authorize(credentials);
         const messages = await this.chat.history(room.id);
-        if (!socket.connected) return;
+        if (!socket.connected || socket.data.revoked) return;
         socket.data.participant = { id: member.id, name: member.displayName, isHost, mic: false, camera: false };
         await socket.join(channel(credentials.code));
-        if (isHost) this.cancelRecordingStop(credentials.code);
-        const participants = this.participants(credentials.code);
-        if (room.recording && !participants.some(item => item.isHost)) this.scheduleRecordingStop(credentials.code);
+        if (!this.isInRoom(socket, credentials.code)) return;
         const expiresAt = Math.min(credentials.expiresAt, member.session?.expiresAt.getTime() ?? Infinity);
         socket.data.expiry = setTimeout(() => socket.disconnect(true), Math.max(0, expiresAt - Date.now())).unref();
         socket.emit('room:state', {
-          participants,
+          participants: this.participants(credentials.code),
           messages,
-          recording: room.recording,
+          recording: this.recordingSources.has(credentials.code),
           locked: room.locked,
         });
         this.broadcastParticipants(credentials.code);
@@ -120,17 +123,15 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
   handleDisconnect(socket: RoomSocket) {
     clearTimeout(socket.data.expiry);
     const code = socket.data.credentials?.code;
-    if (!code || !socket.data.participant) return;
-    const participants = this.broadcastParticipants(code);
-    if (socket.data.participant.isHost && !participants.some((item) => item.isHost)) {
-      this.scheduleRecordingStop(code);
-    }
+    if (!code) return;
+    this.updateRecording(code, socket.id, false);
+    if (socket.data.participant) this.broadcastParticipants(code);
   }
 
   onModuleDestroy() {
     this.events.off('chat', this.broadcastChat);
     this.events.off('revoked', this.revoke);
-    for (const timer of this.recordingTimers.values()) clearTimeout(timer);
+    this.recordingSources.clear();
   }
 
   @SubscribeMessage('media:state')
@@ -201,11 +202,10 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
 
   @SubscribeMessage('moderation:recording')
   record(@ConnectedSocket() socket: RoomSocket, @MessageBody() input: unknown) {
-    return this.run(socket, true, async actor => {
+    return this.run(socket, true, ({ room }) => {
       const { recording } = object(input);
       if (typeof recording !== 'boolean') throw malformed();
-      await this.rooms.setRecording(actor, recording);
-      this.server.to(channel(actor.room.code)).emit('room:recording', { recording });
+      this.updateRecording(room.code, socket.id, recording);
     });
   }
 
@@ -232,10 +232,9 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
       socket.data.pending = pending + 1;
       try {
         await this.access.exclusive(credentials.code, async () => {
-          if (!socket.connected || !socket.rooms.has(channel(credentials.code))) {
-            throw new ForbiddenException('Підключіться до кімнати.');
-          }
+          this.requireSocketInRoom(socket, credentials.code);
           const actor = await this.access.authorize(credentials);
+          this.requireSocketInRoom(socket, credentials.code);
           if (hostOnly && !actor.isHost) throw new ForbiddenException('Ця дія доступна тільки організатору.');
           await action(actor);
         });
@@ -247,6 +246,14 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
       if (!(error instanceof HttpException)) this.audit.write('signal.connection_failed');
       return { ok: false, message: errorMessage(error) };
     }
+  }
+
+  private isInRoom(socket: RoomSocket, code: string) {
+    return socket.connected && !socket.data.revoked && socket.rooms.has(channel(code));
+  }
+
+  private requireSocketInRoom(socket: RoomSocket, code: string) {
+    if (!this.isInRoom(socket, code)) throw new ForbiddenException('Підключіться до кімнати.');
   }
 
   private async muteParticipant(code: string, id: string, source: MediaSource) {
@@ -281,28 +288,23 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
   }
 
   private broadcastParticipants(code: string) {
-    const participants = this.participants(code);
-    this.server.to(channel(code)).emit('room:participants', participants);
-    return participants;
+    this.server.to(channel(code)).emit('room:participants', this.participants(code));
   }
 
-  private cancelRecordingStop(code: string) {
-    clearTimeout(this.recordingTimers.get(code));
-    this.recordingTimers.delete(code);
-  }
-
-  private scheduleRecordingStop(code: string) {
-    if (this.recordingTimers.has(code)) return;
-    const timer = setTimeout(() => {
-      this.recordingTimers.delete(code);
-      void this.access.exclusive(code, async () => {
-        if (this.participants(code).some(item => item.isHost)) return;
-        if (await this.rooms.stopRecording(code)) {
-          this.server.to(channel(code)).emit('room:recording', { recording: false });
-        }
-      }).catch(() => this.audit.write('signal.connection_failed'));
-    }, 8000);
-    this.recordingTimers.set(code, timer.unref());
+  private updateRecording(code: string, socketId: string, recording: boolean) {
+    // Update the source and publish its aggregate synchronously, including during revocation.
+    const sources = this.recordingSources.get(code);
+    if (recording) {
+      if (sources) {
+        sources.add(socketId);
+        return;
+      }
+      this.recordingSources.set(code, new Set([socketId]));
+    } else {
+      if (!sources?.delete(socketId) || sources.size > 0) return;
+      this.recordingSources.delete(code);
+    }
+    this.server.to(channel(code)).emit('room:recording', { recording });
   }
 }
 

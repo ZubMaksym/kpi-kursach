@@ -53,7 +53,8 @@ model Room {
   allowGuests     Boolean
   passwordHash    String?
   locked          Boolean       @default(false)
-  recording       Boolean       @default(false)
+  /// Legacy flag retained for compatibility with the previous build.
+  recording       Boolean       @default(false) @ignore
   calendarStatus  String        @default("disabled")
   calendarEventId String?
   scheduledAt     DateTime?
