@@ -36,4 +36,8 @@ railway up --service web
 
 [GitHub Actions](../.github/workflows/ci.yml) перевіряє pull requests і push у `main` та `codex/**`. Під'єднайте репозиторій GitHub до сервісу `web` у Railway, виберіть `main` і ввімкніть Wait for CI. Railway розгортає `web` після успішних перевірок нової версії. Зміни медіасервера розгортайте окремою командою.
 
-На планах Railway без вихідного SMTP електронні запрошення й відновлення пароля потребують окремого поштового рішення. За замовчуванням пошта й зовнішній календар у хмарному середовищі не налаштовані.
+## Gmail API
+
+Для запрошень і відновлення пароля на Railway Hobby налаштуйте Gmail API. Для однієї скриньки власник може створити клієнт Desktop app у [персональному режимі Google Auth Platform](https://console.cloud.google.com/auth/overview/personal) і ввімкнути [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com). Під час одноразової OAuth-авторизації запитайте доступ `https://www.googleapis.com/auth/gmail.send` і отримайте refresh token для офлайн-надсилання.
+
+Для сервісу `web` задайте `GMAIL_FROM` (авторизована Gmail-адреса, за потреби з іменем відправника), `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET` і `GMAIL_REFRESH_TOKEN`. Оновіть усі чотири змінні перед новим деплоєм. Локальна розробка використовує тестовий SMTP, коли змінні Gmail відсутні.
