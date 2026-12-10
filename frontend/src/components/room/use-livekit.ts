@@ -12,6 +12,7 @@ export type MediaMember = {
   local: boolean;
   camera: Track | null;
   screen: Track | null;
+  screenAudio: boolean;
   mic: boolean;
   speaking: boolean;
 };
@@ -19,12 +20,14 @@ export type MediaMember = {
 function readMedia(participant: LiveParticipant, local: boolean, speaking: boolean): MediaMember {
   const camera = participant.getTrackPublication(Track.Source.Camera);
   const screen = participant.getTrackPublication(Track.Source.ScreenShare);
+  const screenAudio = participant.getTrackPublication(Track.Source.ScreenShareAudio);
   return {
     id: participant.identity,
     name: participant.name || 'Учасник',
     local,
     camera: camera && !camera.isMuted ? camera.track ?? null : null,
     screen: screen && !screen.isMuted ? screen.track ?? null : null,
+    screenAudio: Boolean(screenAudio?.track && !screenAudio.isMuted),
     mic: participant.isMicrophoneEnabled,
     speaking,
   };
@@ -53,7 +56,11 @@ type MediaAction = 'mic' | 'camera' | 'screen';
 async function toggle(room: Room, target: MediaAction, enabled: boolean) {
   if (target === 'mic') await room.localParticipant.setMicrophoneEnabled(enabled);
   else if (target === 'camera') await room.localParticipant.setCameraEnabled(enabled);
-  else await room.localParticipant.setScreenShareEnabled(enabled, { audio: true });
+  else await room.localParticipant.setScreenShareEnabled(enabled, {
+    audio: { restrictOwnAudio: true },
+    systemAudio: 'include',
+    selfBrowserSurface: 'exclude',
+  });
 }
 
 export function useLiveKit(admission: Admission, preferences: MediaPreferences, onExit: (reason: string) => void) {
@@ -83,6 +90,8 @@ export function useLiveKit(admission: Admission, preferences: MediaPreferences, 
     });
     roomRef.current = room;
     const update = () => { if (active) setMedia(snapshot(room)); };
+    // LiveKit emits unsubscribe before clearing the previous track from its publication.
+    const afterRemoval = () => queueMicrotask(update);
     room
       .on(RoomEvent.ConnectionStateChanged, update)
       .on(RoomEvent.Connected, update)
@@ -90,11 +99,11 @@ export function useLiveKit(admission: Admission, preferences: MediaPreferences, 
       .on(RoomEvent.ParticipantConnected, update)
       .on(RoomEvent.ParticipantDisconnected, update)
       .on(RoomEvent.TrackSubscribed, update)
-      .on(RoomEvent.TrackUnsubscribed, update)
+      .on(RoomEvent.TrackUnsubscribed, afterRemoval)
       .on(RoomEvent.TrackMuted, update)
       .on(RoomEvent.TrackUnmuted, update)
       .on(RoomEvent.LocalTrackPublished, update)
-      .on(RoomEvent.LocalTrackUnpublished, update)
+      .on(RoomEvent.LocalTrackUnpublished, afterRemoval)
       .on(RoomEvent.ActiveSpeakersChanged, update)
       .on(RoomEvent.AudioPlaybackStatusChanged, update)
       .on(RoomEvent.Disconnected, reason => {
