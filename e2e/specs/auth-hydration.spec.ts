@@ -9,7 +9,7 @@ test('Реєстрація чекає на JavaScript за повільного 
   const hold = async (route: Route) => {
     held++;
     await ready;
-    await route.continue();
+    await route.fulfill({ response: await route.fetch() });
   };
   await page.route(scripts, hold);
   const postPaths: string[] = [];

@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | `web` | Корінь репозиторію, `Dockerfile` | Публічний HTTPS, порт застосунку `8080` |
 | `livekit` | `infra/railway/livekit` як корінь сервісу | Приватний HTTP `7880`, TCP Proxy на `7881` |
-| `Postgres` | Шаблон Railway PostgreSQL із томом | Приватний `DATABASE_URL` |
+| `Postgres` | `ghcr.io/railwayapp-templates/postgres-ssl:17` із томом | Приватний `DATABASE_URL` |
 
 Створіть окремий Railway-проєкт із сервісами `web` і `livekit` та PostgreSQL із томом. Для `web` згенеруйте публічний домен на порт `8080`, для `livekit` створіть TCP Proxy з цільовим портом `7881`. PostgreSQL має залишатися приватним.
 
@@ -34,6 +34,6 @@ railway up --service web
 
 ## CI та автоматичний деплой
 
-[GitHub Actions](../.github/workflows/ci.yml) перевіряє pull requests і push у `main` та `codex/**`. У GitHub створіть середовище `railway-production`, додайте туди секрет `RAILWAY_TOKEN` із Railway Project Token для `production`, а в змінні репозиторію додайте `RAILWAY_PROJECT_ID`. Після успішних перевірок на `main` workflow завантажує нову збірку `web` у Railway. Зміни медіасервера розгортайте окремою командою.
+[GitHub Actions](../.github/workflows/ci.yml) перевіряє pull requests і push у `main` та `codex/**`. Під'єднайте репозиторій GitHub до сервісу `web` у Railway, виберіть `main` і ввімкніть Wait for CI. Railway розгортає `web` після успішних перевірок нової версії. Зміни медіасервера розгортайте окремою командою.
 
 На планах Railway без вихідного SMTP електронні запрошення й відновлення пароля потребують окремого поштового рішення. За замовчуванням пошта й зовнішній календар у хмарному середовищі не налаштовані.
