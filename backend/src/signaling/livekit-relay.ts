@@ -1,17 +1,19 @@
-import { HttpException, Injectable, OnModuleDestroy, UnauthorizedException } from '@nestjs/common';
+import { HttpException, Injectable, OnModuleDestroy } from '@nestjs/common';
 import type { Request, Response, NextFunction } from 'express';
 import { request as httpRequest, STATUS_CODES, type IncomingMessage, type Server } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { Duplex } from 'node:stream';
 import { Audit } from '../common/audit';
+import { apiError, errorDetails } from '../common/http-errors';
 import { Settings } from '../common/settings';
 import { type Revocation, TransportEvents } from '../common/transport-events';
 import { LiveKitService } from '../room/livekit.service';
-import { RoomAccess, type RoomCredentials } from '../room/room-access';
+import { endedRoom, RoomAccess, type RoomCredentials } from '../room/room-access';
+import { RoomService } from '../room/room.service';
 
 const prefix = '/livekit';
 const signalPath = /^\/livekit\/rtc(?:\/[a-z0-9_-]+)*\/?$/;
-type Upstream = { path: string; bearer?: string };
+type Upstream = { path: string; token: string };
 type RelaySocket = { credentials: RoomCredentials; upgraded: boolean };
 
 @Injectable()
@@ -23,6 +25,7 @@ export class LiveKitRelay implements OnModuleDestroy {
     private readonly settings: Settings,
     private readonly livekit: LiveKitService,
     private readonly access: RoomAccess,
+    private readonly rooms: RoomService,
     private readonly events: TransportEvents,
     private readonly audit: Audit,
   ) {}
@@ -31,11 +34,13 @@ export class LiveKitRelay implements OnModuleDestroy {
     this.server = server;
     server.on('upgrade', this.upgrade);
     this.events.on('revoked', this.revoke);
+    this.events.on('mediaPermissions', this.mediaPermissions);
   }
 
   onModuleDestroy() {
     this.server?.off('upgrade', this.upgrade);
     this.events.off('revoked', this.revoke);
+    this.events.off('mediaPermissions', this.mediaPermissions);
     for (const socket of this.sockets.keys()) socket.destroy();
   }
 
@@ -43,9 +48,10 @@ export class LiveKitRelay implements OnModuleDestroy {
     const path = request.url.split('?')[0];
     if (path !== prefix && !path.startsWith(prefix + '/')) return next();
     try {
-      const upstream = this.inspect(request);
+      const path = this.inspect(request);
       const credentials = await this.credentials(request);
-      await this.access.authorize(credentials);
+      const { member, room } = await this.access.authorize(credentials);
+      const upstream = await this.authorizedUpstream(path, room.code, member);
       if (response.destroyed) return;
       const relay = this.forward(upstream);
       relay.once('response', incoming => {
@@ -59,12 +65,12 @@ export class LiveKitRelay implements OnModuleDestroy {
       relay.once('error', () => {
         this.audit.write('signal.upstream_failed');
         if (response.headersSent) response.destroy();
-        else response.status(502).json({ message: 'Сигналінг медіасервера недоступний.' });
+        else response.status(502).json({ code: 'UPSTREAM_UNAVAILABLE', message: 'The media signaling service is unavailable.' });
       });
       relay.end();
     } catch (error) {
       const failure = this.failure(error);
-      if (!response.headersSent) response.status(failure.status).json({ message: failure.message });
+      if (!response.headersSent) response.status(failure.status).json({ code: failure.code, message: failure.message });
     }
   };
 
@@ -74,29 +80,38 @@ export class LiveKitRelay implements OnModuleDestroy {
     socket.on('error', () => socket.destroy());
     void this.open(request, socket, head).catch((error: unknown) => {
       const failure = this.failure(error);
-      this.reject(socket, failure.status, failure.message);
+      this.reject(socket, failure.status, failure.message, failure.code);
     });
   };
 
   private async open(request: IncomingMessage, socket: Duplex, head: Buffer) {
-    const upstream = this.inspect(request);
+    const path = this.inspect(request);
     const credentials = await this.credentials(request);
     await this.access.exclusive(credentials.code, async () => {
-      const { member } = await this.access.authorize(credentials);
+      const { member, room } = await this.access.authorize(credentials);
+      if (await this.rooms.expireEmpty(room)) throw endedRoom();
+      const upstream = await this.authorizedUpstream(path, room.code, member);
       if (socket.destroyed) return;
       const active = { credentials: { ...credentials, sessionId: member.sessionId }, upgraded: false };
       this.sockets.set(socket, active);
-      socket.once('close', () => this.sockets.delete(socket));
+      this.access.trackPresence(room.code, socket, true);
+      socket.once('close', () => {
+        this.sockets.delete(socket);
+        this.access.trackPresence(room.code, socket, false);
+        if (!this.access.hasPresence(room.code)) {
+          void this.rooms.expireIfEmpty(room.code).catch(() => this.audit.write('room.cleanup_failed'));
+        }
+      });
 
       const relay = this.forward(upstream, request);
       socket.once('close', () => relay.destroy());
       relay.once('response', incoming => {
         incoming.resume();
-        this.reject(socket, incoming.statusCode || 502, 'Медіасервер відхилив підключення.');
+        this.reject(socket, incoming.statusCode || 502, 'The media server rejected the connection.', 'UPSTREAM_UNAVAILABLE');
       });
       relay.once('error', () => {
         this.audit.write('signal.upstream_failed');
-        this.reject(socket, 502, 'Сигналінг медіасервера недоступний.');
+        this.reject(socket, 502, 'The media signaling service is unavailable.', 'UPSTREAM_UNAVAILABLE');
       });
       relay.once('upgrade', (incoming, remote, upstreamHead) => {
         if (socket.destroyed) {
@@ -120,14 +135,14 @@ export class LiveKitRelay implements OnModuleDestroy {
     });
   }
 
-  private inspect(request: IncomingMessage): Upstream {
+  private inspect(request: IncomingMessage) {
     const target = request.url || '';
-    if (!signalPath.test(target.split('?')[0])) throw new HttpException('Ресурс сигналінгу не знайдено.', 404);
-    if (request.method !== 'GET') throw new HttpException('Метод сигналінгу недоступний.', 405);
+    if (!signalPath.test(target.split('?')[0])) throw apiError(404, 'NOT_FOUND', 'The signaling resource was not found.');
+    if (request.method !== 'GET') throw apiError(405, 'METHOD_NOT_ALLOWED', 'The signaling method is not allowed.');
     if (!this.settings.allowsOrigin(request.headers.origin)) {
-      throw new HttpException('Заборонене джерело підключення.', 403);
+      throw apiError(403, 'ORIGIN_FORBIDDEN', 'The connection origin is forbidden.');
     }
-    return { path: target.slice(prefix.length), bearer: request.headers.authorization };
+    return target.slice(prefix.length);
   }
 
   private async credentials(request: IncomingMessage) {
@@ -135,16 +150,23 @@ export class LiveKitRelay implements OnModuleDestroy {
     const bearer = /^Bearer ([\w.-]+)$/i.exec(request.headers.authorization || '')?.[1];
     const token = query[0] || bearer;
     if (!token || token.length > 4096 || query.length > 1 || (query[0] && bearer && query[0] !== bearer)) {
-      throw new UnauthorizedException('Потрібен дійсний токен LiveKit.');
+      throw apiError(401, 'INVALID_LIVEKIT_TOKEN', 'A valid LiveKit token is required.');
     }
     const credentials = await this.livekit.verify(token);
-    if (!credentials) throw new UnauthorizedException('Потрібен дійсний токен LiveKit.');
+    if (!credentials) throw apiError(401, 'INVALID_LIVEKIT_TOKEN', 'A valid LiveKit token is required.');
     return credentials;
   }
 
+  private async authorizedUpstream(path: string, code: string, member: Awaited<ReturnType<RoomAccess['authorize']>>['member']) {
+    // The browser may reconnect with its original token. Keep its identity and replace stale grants.
+    const token = await this.livekit.issue(code, member);
+    const target = new URL(path, 'http://relay.invalid');
+    if (target.searchParams.has('access_token')) target.searchParams.set('access_token', token);
+    return { path: target.pathname + target.search, token };
+  }
+
   private forward(upstream: Upstream, upgrade?: IncomingMessage) {
-    const headers: Record<string, string> = {};
-    if (upstream.bearer) headers.authorization = upstream.bearer;
+    const headers: Record<string, string> = { authorization: `Bearer ${upstream.token}` };
     if (upgrade) {
       headers.connection = 'Upgrade';
       headers.upgrade = 'websocket';
@@ -173,15 +195,22 @@ export class LiveKitRelay implements OnModuleDestroy {
     }
   };
 
+  private readonly mediaPermissions = (code: string, memberId: string, reconnect: boolean) => {
+    for (const [socket, { credentials, upgraded }] of this.sockets) {
+      if (credentials.code === code && credentials.memberId === memberId && (reconnect || !upgraded)) {
+        socket.destroy();
+      }
+    }
+  };
+
   private failure(error: unknown) {
-    if (error instanceof HttpException) return { status: error.getStatus(), message: error.message };
-    this.audit.write('signal.connection_failed');
-    return { status: 500, message: 'Сервер не зміг перевірити підключення.' };
+    if (!(error instanceof HttpException)) this.audit.write('signal.connection_failed');
+    return { status: error instanceof HttpException ? error.getStatus() : 500, ...errorDetails(error) };
   }
 
-  private reject(socket: Duplex, status: number, message: string) {
+  private reject(socket: Duplex, status: number, message: string, code: string) {
     if (socket.destroyed || socket.writableEnded) return;
-    const body = JSON.stringify({ message });
+    const body = JSON.stringify({ code, message });
     socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status] || 'Error'}\r\nConnection: close\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
   }
 }

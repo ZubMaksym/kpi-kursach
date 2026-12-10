@@ -6,6 +6,7 @@ export type Revocation = { sessionIds: string[] } | { code: string; memberId?: s
 @Injectable()
 export class TransportEvents extends EventEmitter<{
   revoked: [Revocation];
+  mediaPermissions: [code: string, memberId: string, reconnect: boolean];
   chat: [code: string, message: unknown];
 }> {}
 

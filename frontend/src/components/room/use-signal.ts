@@ -2,16 +2,17 @@
 
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import { type Admission, type Message, type Participant } from '@/lib/api';
+import { errorMessage, type Admission, type MediaSource, type Message, type Participant } from '@/lib/api';
+import { UiError } from '@/lib/errors';
 
 type RoomState = { participants: Participant[]; messages: Message[]; recording: boolean; locked: boolean };
-type Ack = { ok: boolean; message?: string };
-type Source = 'mic' | 'camera';
+type Ack = { ok: true } | { ok: false; code?: string; message?: string };
 type Events = {
   'room:state': (value: RoomState) => void;
   'room:participants': (value: Participant[]) => void;
   'chat:message': (value: Message) => void;
-  'room:muted': (value: { source: Source }) => void;
+  'room:muted': (value: { source: MediaSource }) => void;
+  'room:media-permission': (value: { source: MediaSource; allow: boolean }) => void;
   'room:unmute-request': () => void;
   'room:kicked': () => void;
   'room:ended': () => void;
@@ -21,8 +22,11 @@ type Events = {
 
 export type Commands = {
   'media:state': { mic: boolean; camera: boolean };
+  'hand:set': { raised: boolean };
+  'media:request-enable': { source: MediaSource };
   'chat:send': { text: string };
-  'moderation:mute': { id: string; source: Source };
+  'moderation:mute': { id: string; source: MediaSource };
+  'moderation:grant-media': { id: string; source: MediaSource; allow: boolean };
   'moderation:mute-all': Record<string, never>;
   'moderation:request-unmute': { id: string };
   'moderation:kick': { id: string };
@@ -42,7 +46,9 @@ function chronological(messages: Message[]) {
 
 export function useSignal(admission: Admission, callbacks: {
   onExit: (reason: string) => void;
-  onMute: (source: Source) => void;
+  onMute: (source: MediaSource) => void;
+  onMediaPermission: (source: MediaSource, allow: boolean) => void;
+  onSelfChanged: (self: Participant, previous: Participant | undefined, resync: boolean) => void;
   onUnmuteRequest: () => void;
   onConnectionLost: () => void;
   onRecordingHidden: () => void;
@@ -54,11 +60,15 @@ export function useSignal(admission: Admission, callbacks: {
   const [locked, setLocked] = useState(admission.room.locked);
   const socketRef = useRef<RoomSocket | null>(null);
   const ready = useRef(false);
+  const self = useRef<Participant | undefined>(undefined);
   const recordingIndicator = useRef(false);
   const generation = useRef(0);
   const queue = useRef(Promise.resolve());
   const terminal = useEffectEvent((reason: string) => callbacks.onExit(reason));
-  const mute = useEffectEvent((source: Source) => callbacks.onMute(source));
+  const mute = useEffectEvent((source: MediaSource) => callbacks.onMute(source));
+  const mediaPermission = useEffectEvent((source: MediaSource, allow: boolean) => callbacks.onMediaPermission(source, allow));
+  const selfChanged = useEffectEvent((next: Participant, previous: Participant | undefined, resync: boolean) =>
+    callbacks.onSelfChanged(next, previous, resync));
   const unmuteRequest = useEffectEvent(() => callbacks.onUnmuteRequest());
   const connectionLost = useEffectEvent(() => callbacks.onConnectionLost());
   const recordingHidden = useEffectEvent(() => callbacks.onRecordingHidden());
@@ -92,6 +102,13 @@ export function useSignal(admission: Admission, callbacks: {
       if (!recording) recordingHidden();
     }
 
+    function publishParticipants(next: Participant[], resync = false) {
+      const previous = self.current;
+      self.current = next.find(member => member.id === admission.participant.id);
+      if (self.current) selfChanged(self.current, previous, resync);
+      setParticipants(next);
+    }
+
     function closeRoom(reason: string) {
       unavailable('');
       terminal(reason);
@@ -108,17 +125,21 @@ export function useSignal(admission: Admission, callbacks: {
 
     socket.on('room:state', state => {
       ready.current = true;
-      setParticipants(state.participants);
+      publishParticipants(state.participants, true);
       setMessages(chronological(state.messages));
       publishRecording(state.recording);
       setLocked(state.locked);
       setConnection(current => ({ ready: true, version: current.version + 1, error: '' }));
     });
-    socket.on('room:participants', setParticipants);
+    socket.on('room:participants', next => publishParticipants(next));
     socket.on('chat:message', rememberMessage);
     socket.on('room:recording', value => publishRecording(value.recording));
     socket.on('room:locked', value => setLocked(value.locked));
-    socket.on('room:muted', value => mute(value.source));
+    socket.on('room:muted', ({ source }) => {
+      if (self.current) self.current = { ...self.current, [source]: false, [`${source}Locked`]: true, [`${source}Requested`]: false };
+      mute(source);
+    });
+    socket.on('room:media-permission', ({ source, allow }) => mediaPermission(source, allow));
     socket.on('room:unmute-request', () => unmuteRequest());
     socket.on('room:kicked', () => closeRoom('Вас видалено із зустрічі'));
     socket.on('room:ended', () => closeRoom('Зустріч завершено для всіх'));
@@ -127,7 +148,8 @@ export function useSignal(admission: Admission, callbacks: {
       else unavailable('Відновлюємо зв’язок із чатом та учасниками…');
     });
     socket.on('connect_error', problem => {
-      if (!socket.active) closeRoom(problem.message || 'Сервер відхилив підключення до кімнати.');
+      const data = (problem as Error & { data?: { code?: string } }).data;
+      if (!socket.active) closeRoom(errorMessage(new UiError(data?.code, problem.message), 'Сервер відхилив підключення до кімнати.'));
       else unavailable('Встановлюємо зв’язок із чатом та учасниками…');
     });
     window.addEventListener('pagehide', pageHidden);
@@ -140,29 +162,32 @@ export function useSignal(admission: Admission, callbacks: {
       recordingIndicator.current = false;
       generation.current += 1;
       queue.current = Promise.resolve();
+      self.current = undefined;
       socketRef.current = null;
       socket.removeAllListeners();
       socket.disconnect();
     };
-  }, [admission.roomToken, rememberMessage]);
+  }, [admission.participant.id, admission.roomToken, rememberMessage]);
 
   const send: SendCommand = useCallback((name: keyof Commands, input: Commands[keyof Commands]) => {
-    if (!ready.current || !socketRef.current?.connected) return Promise.reject(new Error('Зачекайте, поки відновиться зв’язок із кімнатою.'));
+    if (!ready.current || !socketRef.current?.connected) {
+      return Promise.reject(new UiError('SIGNAL_UNAVAILABLE', 'Room signaling is not ready.'));
+    }
     const connectionGeneration = generation.current;
     const wait = queue.current.then(async () => {
       const socket = socketRef.current;
       if (!ready.current || !socket?.connected || connectionGeneration !== generation.current) {
-        throw new Error('Зв’язок із кімнатою перервався. Повторіть дію після підключення.');
+        throw new UiError('SIGNAL_UNAVAILABLE', 'Room signaling disconnected before the command was sent.');
       }
       let response: Ack;
       try {
         response = await socket.timeout(7000).emitWithAck(name, input) as Ack;
       } catch {
-        throw new Error('Сервер не підтвердив дію. Перевірте стан кімнати перед повторною спробою.');
+        throw new UiError('SIGNAL_TIMEOUT', 'The server did not acknowledge the command.');
       }
-      if (!response?.ok) throw new Error(response?.message || 'Сервер відхилив дію.');
+      if (!response?.ok) throw new UiError(response?.code, response?.message ?? 'The server rejected the command.');
       if (!ready.current || !socket.connected || connectionGeneration !== generation.current) {
-        throw new Error('Зв’язок із кімнатою перервався. Повторіть дію після підключення.');
+        throw new UiError('SIGNAL_UNAVAILABLE', 'Room signaling disconnected before the command completed.');
       }
     });
     queue.current = wait.catch(() => {});
@@ -172,6 +197,7 @@ export function useSignal(admission: Admission, callbacks: {
   const hasRecordingIndicator = useCallback(
     () => ready.current && socketRef.current?.connected === true && recordingIndicator.current, [],
   );
+  const getSelf = useCallback(() => ready.current ? self.current : undefined, []);
 
-  return { ...connection, participants, messages, recording, locked, rememberMessage, send, hasRecordingIndicator };
+  return { ...connection, participants, messages, recording, locked, rememberMessage, send, hasRecordingIndicator, getSelf };
 }

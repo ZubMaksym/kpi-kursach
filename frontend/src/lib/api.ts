@@ -1,4 +1,6 @@
 import { announceSessionChange } from './session-events';
+import { UiError, httpFallbackCode, localizeError } from './errors';
+export { errorMessage } from './errors';
 
 export type User = { id: string; name: string; email: string; avatarUrl: string | null };
 
@@ -6,6 +8,7 @@ export type RoomInfo = {
   code: string;
   title: string;
   startsAt: string | null;
+  endsAt: string | null;
   endedAt: string | null;
   allowGuests: boolean;
   hasPassword: boolean;
@@ -19,7 +22,20 @@ export type CreatedRoom = RoomInfo & {
   calendarStatus: 'synced' | 'disabled' | 'failed';
 };
 
-export type Participant = { id: string; name: string; isHost: boolean; mic: boolean; camera: boolean };
+export type MediaSource = 'mic' | 'camera';
+export type Participant = {
+  id: string;
+  name: string;
+  isHost: boolean;
+  avatarUrl: string | null;
+  mic: boolean;
+  camera: boolean;
+  handRaised: boolean;
+  micLocked: boolean;
+  cameraLocked: boolean;
+  micRequested: boolean;
+  cameraRequested: boolean;
+};
 export type Message = {
   id: string;
   senderId: string;
@@ -39,26 +55,22 @@ export type Admission = {
 
 type Ok = { ok: true };
 
-export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
-    super(message);
+export class ApiError extends UiError {
+  constructor(readonly status: number, diagnostic: string, readonly serverCode?: string) {
+    super(localizeError(serverCode) ? serverCode : httpFallbackCode(status), diagnostic);
     this.name = 'ApiError';
   }
-}
-
-export function errorMessage(error: unknown) {
-  if (error instanceof Error) return error.message;
-  return 'Виникла помилка. Спробуйте ще раз.';
 }
 
 export function isUnauthorized(error: unknown) {
   return error instanceof ApiError && error.status === 401;
 }
 
-export const sessionChangedMessage = 'Обліковий запис змінився. Оновіть сторінку та перевірте дані.';
+export const sessionChangedMessage = localizeError('SESSION_CHANGED')!;
 
 export function isSessionConflict(error: unknown) {
-  return error instanceof ApiError && error.status === 409;
+  return error instanceof ApiError && error.status === 409
+    && (!error.serverCode || error.serverCode === 'ACCOUNT_CHANGED' || error.serverCode === 'SESSION_CHANGED');
 }
 
 async function request(path: string, init?: RequestInit) {
@@ -67,12 +79,12 @@ async function request(path: string, init?: RequestInit) {
     response = await fetch(`/api${path}`, { ...init, credentials: 'same-origin', cache: 'no-store' });
   } catch (error) {
     if (init?.signal?.aborted) throw error;
-    throw new ApiError(0, 'Немає зв’язку із сервером. Перевірте підключення й повторіть спробу.');
+    throw new ApiError(0, 'The network request failed.', 'NETWORK_FAILURE');
   }
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as { message?: string | string[] } | null;
+    const body = await response.json().catch(() => null) as { code?: string; message?: string | string[] } | null;
     const message = Array.isArray(body?.message) ? body.message.join(' ') : body?.message;
-    throw new ApiError(response.status, message || 'Сервер не зміг виконати запит. Спробуйте ще раз.');
+    throw new ApiError(response.status, message || `HTTP ${response.status}`, body?.code);
   }
   return response;
 }
@@ -82,7 +94,7 @@ async function json<Result>(path: string, init?: RequestInit): Promise<Result> {
   try {
     return await response.json() as Result;
   } catch {
-    throw new ApiError(response.status, 'Сервер повернув неочікувану відповідь.');
+    throw new ApiError(response.status, 'The response was not valid JSON.', 'UNEXPECTED_RESPONSE');
   }
 }
 
@@ -125,7 +137,7 @@ async function currentSession(signal?: AbortSignal) {
     const user = await json<User>('/users/me', { signal });
     if (!user || typeof user.id !== 'string' || !user.id || typeof user.name !== 'string'
       || typeof user.email !== 'string' || (user.avatarUrl !== null && typeof user.avatarUrl !== 'string')) {
-      throw new ApiError(200, 'Не вдалося підтвердити обліковий запис. Спробуйте ще раз.');
+      throw new ApiError(200, 'The session response does not match the user schema.', 'UNEXPECTED_RESPONSE');
     }
     return user;
   } catch (error) {
@@ -137,7 +149,7 @@ async function currentSession(signal?: AbortSignal) {
 export async function verifySession(expectedUserId: string | null, signal?: AbortSignal) {
   const user = await currentSession(signal);
   signal?.throwIfAborted();
-  if ((user?.id ?? null) !== expectedUserId) throw new ApiError(409, sessionChangedMessage);
+  if ((user?.id ?? null) !== expectedUserId) throw new ApiError(409, 'The current account does not match the expected user.', 'SESSION_CHANGED');
 }
 
 export const api = {
@@ -154,8 +166,10 @@ export const api = {
     sessionMutation(send<Ok>('/users/me', { password }, { method: 'DELETE', expectedUserId })),
   listRooms: (signal?: AbortSignal) => json<RoomInfo[]>('/rooms', { signal }),
   getRoom: (code: string, signal?: AbortSignal) => json<RoomInfo>(room(code), { signal }),
-  createRoom: (expectedUserId: string, input: { title: string; startsAt?: string; allowGuests: boolean; generatePassword: boolean }) =>
+  createRoom: (expectedUserId: string, input: { title: string; startsAt?: string; endsAt?: string; allowGuests: boolean; generatePassword: boolean }) =>
     send<CreatedRoom>('/rooms', input, { expectedUserId }),
+  deleteRoom: (expectedUserId: string, code: string) =>
+    json<Ok>(room(code), { method: 'DELETE', headers: { 'X-Expected-User-Id': expectedUserId } }),
   invite: (expectedUserId: string, code: string, email: string, password?: string) =>
     send<Ok>(`${room(code)}/invite`, { email, password }, { expectedUserId }),
   join: (expectedUserId: string | null, code: string, input: { name?: string; password?: string }, signal?: AbortSignal) =>
@@ -179,4 +193,4 @@ export function validNewPassword(password: string) {
     && !password.includes('\0');
 }
 
-export const passwordHint = 'Щонайменше 8 символів, зокрема літера й цифра. Максимум 72 байти.';
+export const passwordHint = 'Щонайменше 8 символів, зокрема літера й цифра.';

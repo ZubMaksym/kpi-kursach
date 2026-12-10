@@ -11,6 +11,6 @@ export const AccountContext = createContext<{
 
 export function useAccount() {
   const context = useContext(AccountContext);
-  if (!context) throw new Error('Контекст профілю недоступний.');
+  if (!context) throw new Error('Account context is unavailable.');
   return context;
 }

@@ -102,7 +102,8 @@ test('Гілки БД і календаря стартують паралель�
       return false;
     },
   };
-  const rooms = new RoomService(db as never, { appUrl: new URL('https://conference.test') } as never, {} as never, {} as never,
+  const access = { exclusive: (_code: string, task: () => Promise<unknown>) => task() };
+  const rooms = new RoomService(db as never, { appUrl: new URL('https://conference.test') } as never, access as never, {} as never,
     calendar as never, {} as never, { write: (event: string) => logs.push(event) } as never, {} as never);
   await assert.rejects(rooms.create('test-user', {
     title: 'Зустріч', startsAt: new Date(Date.now() + 3600000).toISOString(),

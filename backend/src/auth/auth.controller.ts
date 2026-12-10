@@ -1,4 +1,5 @@
-import { Body, Controller, Get, HttpCode, Post, Req, Res, UnauthorizedException } from '@nestjs/common';
+import { apiError } from '../common/http-errors';
+import { Body, Controller, Get, HttpCode, Post, Req, Res } from '@nestjs/common';
 import { SkipThrottle, Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { EmailInput } from '../common/input';
@@ -14,7 +15,7 @@ export class AuthController {
   @HttpCode(204)
   @SkipThrottle()
   verify(@Req() request: Request) {
-    if (!this.sessions.accountClaims(request)) throw new UnauthorizedException('Увійдіть в обліковий запис.');
+    if (!this.sessions.accountClaims(request)) throw apiError(401, 'AUTH_REQUIRED', 'Sign in to your account.');
   }
 
   @Post('register')

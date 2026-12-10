@@ -4,20 +4,26 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createServer as http } from 'node:http';
 import { createServer as net, type AddressInfo, type Socket as NetSocket } from 'node:net';
 import { once } from 'node:events';
+import { setTimeout as wait } from 'node:timers/promises';
 import { test } from 'node:test';
+import sharp from 'sharp';
 import { NestFactory } from '@nestjs/core';
 import { io, type Socket } from 'socket.io-client';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/common/prisma';
 import { configureApp } from '../src/main';
 import { RoomAccess } from '../src/room/room-access';
+import { RoomService } from '../src/room/room.service';
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const appOrigin = 'http://localhost:3001';
 
-type Ack = { ok: boolean; message?: string };
+type Ack = { ok: boolean; code?: string; message?: string };
 type Message = { text: string | null; senderName: string; file?: { id: string; name: string } };
-type State = { messages: Message[]; recording: boolean; locked: boolean };
+type State = {
+  messages: Message[]; recording: boolean; locked: boolean;
+  participants: { id: string; handRaised: boolean; micLocked: boolean; cameraLocked: boolean; micRequested: boolean }[];
+};
 
 test('PostgreSQL, HTTP, Socket.IO та проксі LiveKit', { skip: !databaseUrl, timeout: 45000 }, async t => {
   const mail: string[] = [];
@@ -59,6 +65,11 @@ test('PostgreSQL, HTTP, Socket.IO та проксі LiveKit', { skip: !databaseU
   const sfu = http((request, response) => {
     const path = request.url!;
     seen.push({ path, cookie: request.headers.cookie });
+    if (path.endsWith('/ListParticipants')) {
+      response.writeHead(404, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify({ code: 'not_found', msg: 'room does not exist' }));
+      return;
+    }
     if (path === '/rtc/validate' || path.startsWith('/rtc/validate?')) {
       response.writeHead(200, { 'Set-Cookie': 'upstream=forbidden', 'Content-Type': 'text/plain' }).end('valid');
       return;
@@ -129,12 +140,13 @@ test('PostgreSQL, HTTP, Socket.IO та проксі LiveKit', { skip: !databaseU
   const room = await payload(await owner('/api/rooms', { body: meeting }), 201);
   assert.equal(room.calendarStatus, 'disabled');
   assert.deepEqual(await payload(await owner('/api/rooms'), 200), [{
-    code: room.code, title: room.title, startsAt: null, endedAt: null, allowGuests: true,
+    code: room.code, title: room.title, startsAt: null, endsAt: null, endedAt: null, allowGuests: true,
     hasPassword: true, isHost: true, locked: false, inviteUrl: room.inviteUrl,
   }]);
   const future = await payload(await owner('/api/rooms', {
     body: { ...meeting, startsAt: new Date(Date.now() + 3600000).toISOString() },
   }), 201);
+  assert.equal(Date.parse(future.endsAt) - Date.parse(future.startsAt), 3600000);
   assert.equal((await guest(`/api/rooms/${future.code}/join`, { body: { name: 'Марія', password: future.password } })).status, 403);
   const path = `/api/rooms/${room.code}`;
   assert.equal((await guest(`${path}/join`, { body: { name: 'Марія', password: 'invalid' } })).status, 403);
@@ -363,6 +375,25 @@ test('PostgreSQL, HTTP, Socket.IO та проксі LiveKit', { skip: !databaseU
   const mutedAll = socketEvent(g.socket, 'room:muted');
   assert.equal((await command(h.socket, 'moderation:mute-all')).ok, true);
   assert.deepEqual(await mutedAll, { source: 'mic' });
+  assert.equal((await command(g.socket, 'media:state', { mic: true, camera: false })).code, 'MEDIA_LOCKED');
+  assert.equal((await command(g.socket, 'hand:set', { raised: true })).ok, true);
+  assert.equal((await command(g.socket, 'media:request-enable', { source: 'mic' })).ok, true);
+  assert.equal((await command(g.socket, 'moderation:grant-media', { id: member.participant.id, source: 'mic', allow: true })).code, 'HOST_REQUIRED');
+  assert.equal((await command(h.socket, 'moderation:grant-media', { id: member.participant.id, source: 'mic', allow: false })).ok, true);
+  assert.equal((await command(h.socket, 'moderation:grant-media', { id: member.participant.id, source: 'mic', allow: true })).code, 'MEDIA_REQUEST_NOT_FOUND');
+  assert.equal((await command(g.socket, 'media:request-enable', { source: 'mic' })).ok, true);
+
+  const avatarForm = new FormData();
+  const avatar = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'red' } }).png().toBuffer();
+  avatarForm.append('file', new Blob([new Uint8Array(avatar)], { type: 'image/png' }), 'avatar.png');
+  assert.equal((await owner('/api/users/me/avatar', { body: avatarForm })).status, 201);
+  const hostWithAvatar = await payload(await owner(`${path}/join`, { body: {} }), 201);
+  const avatarUrl = hostWithAvatar.participant.avatarUrl;
+  assert.match(avatarUrl, /^\/api\/rooms\//);
+  assert.equal((await stranger(avatarUrl)).status, 401);
+  const peerAvatar = await guest(avatarUrl);
+  assert.equal(peerAvatar.status, 200);
+  assert.match(peerAvatar.headers.get('content-type')!, /^image\/webp/);
 
   const file = new FormData();
   file.append('file', new Blob(['Доступ обмежено']), 'нотатки.txt');
@@ -385,6 +416,9 @@ test('PostgreSQL, HTTP, Socket.IO та проксі LiveKit', { skip: !databaseU
   assert.equal(resumed.locked, true);
   assert.equal(resumed.recording, true);
   assert.deepEqual(resumed.messages.map(item => item.text), ['Привіт!', null]);
+  assert.deepEqual(resumed.participants.filter(item => item.id === member.participant.id).map(item => ({
+    handRaised: item.handRaised, micLocked: item.micLocked, cameraLocked: item.cameraLocked, micRequested: item.micRequested,
+  })), [{ handRaised: true, micLocked: true, cameraLocked: false, micRequested: true }]);
 
   const validate = (token: string, headers: Record<string, string> = {}) => owner('/livekit/rtc/validate', {
     headers: { Authorization: `Bearer ${token}`, ...headers },
@@ -401,6 +435,14 @@ test('PostgreSQL, HTTP, Socket.IO та проксі LiveKit', { skip: !databaseU
     ws.onerror = reject;
   });
   assert.equal(forwarded, 'SDP');
+  const upgraded = seen.find(item => item.path.startsWith('/rtc?'));
+  const jwt = new URL(upgraded!.path, base).searchParams.get('access_token')!;
+  assert.notEqual(jwt, member.livekitToken);
+  const raw = JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString());
+  assert.deepEqual([...raw.video.canPublishSources].sort(), ['camera', 'screen_share', 'screen_share_audio']);
+  assert.equal((await command(h.socket, 'moderation:grant-media',
+    { id: member.participant.id, source: 'mic', allow: true })).ok, true);
+  assert.equal((await command(reconnected.socket, 'media:state', { mic: true, camera: false })).ok, true);
 
   const kicked = socketEvent(reconnected.socket, 'room:kicked');
   assert.equal((await command(h.socket, 'moderation:kick', { id: member.participant.id })).ok, true);
@@ -429,6 +471,12 @@ test('PostgreSQL, HTTP, Socket.IO та проксі LiveKit', { skip: !databaseU
     await setRecording(before.socket, true);
     const db = app.get(PrismaService);
     await db.$executeRaw`UPDATE "Room" SET "recording" = true WHERE "code" = ${rebootRoom.code}`;
+    const expiredWithoutAdmission = await db.room.create({
+      data: {
+        code: randomUUID().replace(/-/g, '').slice(0, 16), ownerId: ownerProfile.id, title: 'Expired without participants', allowGuests: true,
+        scheduledAt: new Date(Date.now() - 7200000), endsAt: new Date(Date.now() - 3600000),
+      },
+    });
 
     const fresh = await NestFactory.create(AppModule, { logger: false, abortOnError: false });
     const freshSockets: Socket[] = [];
@@ -446,6 +494,61 @@ test('PostgreSQL, HTTP, Socket.IO та проксі LiveKit', { skip: !databaseU
       await db.$queryRaw`SELECT "recording" FROM "Room" WHERE "code" = ${rebootRoom.code}`,
       [{ recording: true }],
     );
+    for (let attempt = 0; attempt < 50; attempt++) {
+      if ((await db.room.findUniqueOrThrow({ where: { id: expiredWithoutAdmission.id } })).endedAt) break;
+      await wait(30);
+    }
+    assert.ok((await db.room.findUniqueOrThrow({ where: { id: expiredWithoutAdmission.id } })).endedAt);
+    assert.equal(await db.roomMember.count({ where: { roomId: expiredWithoutAdmission.id } }), 0);
+  });
+  await t.test('заплановане вікно, завершення порожньої кімнати та видалення власником', async () => {
+    const start = new Date(Date.now() + 900000);
+    const end = new Date(start.getTime() + 1800000);
+    const window = { ...meeting, startsAt: start.toISOString(), endsAt: end.toISOString() };
+    assert.equal((await owner('/api/rooms', { body: { ...window, endsAt: start.toISOString() } })).status, 400);
+    const scheduled = await payload(await owner('/api/rooms', { body: window }), 201);
+    assert.equal(scheduled.endsAt, end.toISOString());
+    const roomPath = `/api/rooms/${scheduled.code}`;
+    const wrongAccount = await owner(roomPath, { method: 'DELETE', headers: expectedAccount('guest') });
+    await accountConflict(wrongAccount);
+    const admitted = await payload(await owner(`${roomPath}/join`, { body: {} }), 201);
+    const active = connect(admitted.roomToken);
+    await active.state;
+    const db = app.get(PrismaService);
+    await db.room.update({
+      where: { code: scheduled.code },
+      data: { scheduledAt: new Date(Date.now() - 3600000), endsAt: new Date(Date.now() - 1000) },
+    });
+    await app.get(RoomService).expireIfEmpty(scheduled.code);
+    assert.equal((await payload(await owner(roomPath), 200)).endedAt, null);
+    active.socket.disconnect();
+    for (let attempt = 0; attempt < 50; attempt++) {
+      if ((await db.room.findUniqueOrThrow({ where: { code: scheduled.code } })).endedAt) break;
+      await wait(30);
+    }
+    assert.ok((await db.room.findUniqueOrThrow({ where: { code: scheduled.code } })).endedAt);
+    assert.equal((await owner(`${roomPath}/join`, { body: {} })).status, 410);
+    assert.deepEqual(await payload(await owner(roomPath, {
+      method: 'DELETE', headers: expectedAccount(ownerProfile.id),
+    }), 200), { ok: true });
+    assert.equal((await owner(roomPath)).status, 404);
+    assert.equal((await validate(admitted.livekitToken)).status, 401);
+
+    const quick = await payload(await owner('/api/rooms', { body: { ...meeting, generatePassword: false } }), 201);
+    const quickPath = `/api/rooms/${quick.code}`;
+    const visitor = await payload(await guest(`${quickPath}/join`, { body: { name: 'Гість' } }), 201);
+    const visitorSocket = connect(visitor.roomToken);
+    await visitorSocket.state;
+    await app.get(RoomService).expireIfEmpty(quick.code);
+    assert.equal((await payload(await owner(quickPath), 200)).endedAt, null);
+    const visitorClosed = socketEvent(visitorSocket.socket, 'room:ended');
+    assert.deepEqual(await payload(await owner(quickPath, {
+      method: 'DELETE', headers: expectedAccount(ownerProfile.id),
+    }), 200), { ok: true });
+    await visitorClosed;
+    assert.equal((await validate(visitor.livekitToken)).status, 401);
+    const remaining = await payload(await owner('/api/rooms'), 200);
+    assert.ok(!remaining.some(({ code }: { code: string }) => code === scheduled.code || code === quick.code));
   });
   assert.equal((await owner('/api/users/me', { method: 'DELETE', body: { password: changedPassword } })).status, 200);
   assert.equal((await owner('/api/users/me')).status, 401);
@@ -501,7 +604,7 @@ function expectedAccount(id: string) {
 
 async function accountConflict(response: Response) {
   assert.deepEqual(await payload(response, 409), {
-    message: 'Обліковий запис змінився. Оновіть сторінку та перевірте дані.',
+    code: 'ACCOUNT_CHANGED', message: 'The account has changed. Refresh the page and review your information.',
   });
 }
 

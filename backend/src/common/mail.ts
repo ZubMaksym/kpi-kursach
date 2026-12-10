@@ -1,4 +1,5 @@
-import { Injectable, Module, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
+import { apiError } from './http-errors';
+import { Injectable, Module, OnModuleDestroy } from '@nestjs/common';
 import nodemailer, { type SendMailOptions, type Transporter } from 'nodemailer';
 import { Gmail } from './gmail';
 
@@ -36,7 +37,7 @@ export class Mail implements OnModuleDestroy {
   }
 
   async send(to: string, subject: string, text: string, options?: Pick<SendMailOptions, 'html' | 'attachments'>) {
-    if (!this.gmail && !this.transporter) throw new ServiceUnavailableException('Поштовий сервіс недоступний.');
+    if (!this.gmail && !this.transporter) throw apiError(503, 'MAIL_UNAVAILABLE', 'The mail service is unavailable.');
     const message = { to, subject, text, ...options };
     try {
       if (this.gmail) {
@@ -46,7 +47,7 @@ export class Mail implements OnModuleDestroy {
       const result = await this.transporter?.sendMail({ ...message, from: this.from });
       if (result?.accepted?.length !== 1) throw new Error();
     } catch {
-      throw new ServiceUnavailableException('Поштовий сервіс не прийняв лист. Спробуйте пізніше.');
+      throw apiError(503, 'MAIL_SEND_FAILED', 'The mail service did not accept the message. Try again later.');
     }
   }
 

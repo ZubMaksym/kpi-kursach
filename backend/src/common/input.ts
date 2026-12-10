@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { apiError } from './http-errors';
 import { Transform } from 'class-transformer';
 import { IsEmail, IsString, Length, Matches, MaxLength } from 'class-validator';
 
@@ -25,6 +25,6 @@ export class ProfileNameInput {
 export function checkPassword(password: string) {
   if ([...password].length < 8 || Buffer.byteLength(password, 'utf8') > 72
     || !/\p{L}/u.test(password) || !/\p{Nd}/u.test(password) || password.includes('\0')) {
-    throw new BadRequestException('Пароль має містити щонайменше 8 символів, літеру й цифру та займати до 72 байтів UTF-8.');
+    throw apiError(400, 'INVALID_PASSWORD', 'Use at least eight characters, including a letter and a digit, and at most 72 UTF-8 bytes.');
   }
 }

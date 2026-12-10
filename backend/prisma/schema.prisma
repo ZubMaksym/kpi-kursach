@@ -58,6 +58,7 @@ model Room {
   calendarStatus  String        @default("disabled")
   calendarEventId String?
   scheduledAt     DateTime?
+  endsAt          DateTime?
   endedAt         DateTime?
   createdAt       DateTime      @default(now())
   members         RoomMember[]
@@ -65,6 +66,7 @@ model Room {
   bans            RoomBan[]
 
   @@index([ownerId, scheduledAt])
+  @@index([endedAt, endsAt])
 }
 
 model RoomMember {
@@ -78,10 +80,25 @@ model RoomMember {
   session     Session?      @relation(fields: [sessionId], references: [id], onDelete: SetNull)
   displayName String        @db.VarChar(80)
   joinedAt    DateTime      @default(now())
+  handRaised      Boolean   @default(false)
+  micLocked       Boolean   @default(false)
+  cameraLocked    Boolean   @default(false)
+  micRequested    Boolean   @default(false)
+  cameraRequested Boolean   @default(false)
   messages    ChatMessage[]
 
   @@unique([roomId, principal])
   @@index([userId, joinedAt])
+}
+
+model RoomCleanup {
+  code          String   @id @db.VarChar(32)
+  roomId        String   @db.Uuid
+  mediaPending  Boolean
+  calendarPending Boolean
+  retryAt       DateTime @default(now())
+
+  @@index([retryAt])
 }
 
 model RoomBan {

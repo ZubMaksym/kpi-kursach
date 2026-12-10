@@ -1,3 +1,4 @@
+import { appOrigin } from '../environment';
 import { expect, type APIRequestContext } from '@playwright/test';
 import type { Room } from 'livekit-client';
 import { resolve } from 'node:path';
@@ -21,7 +22,7 @@ test(scenario, async ({ owner, page, playwright }) => {
   try {
     const room = await result(await owner.post('/api/rooms', { data: meeting }));
     for (let n = 0; n < 14; n++) {
-      guests.push(await playwright.request.newContext({ baseURL: 'https://localhost:8443', ignoreHTTPSErrors: true }));
+      guests.push(await playwright.request.newContext({ baseURL: appOrigin, ignoreHTTPSErrors: true }));
     }
     const admissions: Admission[] = await Promise.all([owner, ...guests].map(async (client, index) => {
       const { livekitUrl, livekitToken, participant } = await result(await client.post(`/api/rooms/${room.code}/join`, {

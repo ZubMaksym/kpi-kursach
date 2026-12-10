@@ -1,4 +1,5 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { apiError } from '../common/http-errors';
+import { Injectable } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { parseCookie } from 'cookie';
 import { randomUUID } from 'node:crypto';
@@ -61,12 +62,17 @@ export class SessionService {
   }
 
   guestId(request: Request, response: Response) {
-    const claims = this.read(request, guestCookie, 'guest');
-    if (typeof claims?.sub === 'string' && uuidPattern.test(claims.sub)) return claims.sub;
+    const existing = this.readGuestId(request);
+    if (existing) return existing;
     const id = randomUUID();
     const token = this.jwt.sign({ sub: id }, { issuer, audience: 'guest', expiresIn: guestLifetime });
     response.cookie(guestCookie, token, { ...this.cookieOptions, maxAge: guestLifetime * 1000 });
     return id;
+  }
+
+  readGuestId(request: Request) {
+    const claims = this.read(request, guestCookie, 'guest');
+    return typeof claims?.sub === 'string' && uuidPattern.test(claims.sub) ? claims.sub : null;
   }
 
   private read(request: Request, cookie: string, audience: string): Claims | null {
@@ -85,7 +91,7 @@ export type AccountSession = NonNullable<Awaited<ReturnType<SessionService['read
 export type AccountRequest = Request & { account: AccountSession };
 
 export function requireAccount(account: AccountSession | null): AccountSession {
-  if (!account) throw new UnauthorizedException('Увійдіть в обліковий запис.');
+  if (!account) throw apiError(401, 'AUTH_REQUIRED', 'Sign in to your account.');
   return account;
 }
 

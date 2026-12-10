@@ -1,3 +1,4 @@
+import { appOrigin } from '../environment';
 import { expect } from '@playwright/test';
 import { meeting, password, readTestMail, removeTestAccount, result, test, testEmail } from './fixtures';
 
@@ -13,7 +14,7 @@ test('UC-1/2 · реєстрація, оновлення профілю й од�
   const cookie = (await request.storageState()).cookies.find(c => c.httpOnly);
   expect(cookie?.secure).toBe(true);
   const independent = await playwright.request.newContext({
-    baseURL: 'https://localhost:8443', ignoreHTTPSErrors: true,
+    baseURL: appOrigin, ignoreHTTPSErrors: true,
   });
   const newPassword = 'New-Password-747';
   let changed = false;

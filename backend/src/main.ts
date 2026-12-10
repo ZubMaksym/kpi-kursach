@@ -1,14 +1,22 @@
 import 'dotenv/config';
 import 'reflect-metadata';
-import { BadRequestException, type INestApplication, ValidationPipe } from '@nestjs/common';
+import { type INestApplication, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { Request, Response, NextFunction } from 'express';
 import { AppModule } from './app.module';
 import { Audit } from './common/audit';
-import { HttpErrors } from './common/http-errors';
+import { apiError, HttpErrors } from './common/http-errors';
 import { Settings } from './common/settings';
 import { LiveKitRelay } from './signaling/livekit-relay';
+
+const validationDiagnostics: Record<string, [string, string]> = {
+  email: ['INVALID_EMAIL', 'Enter a valid email address.'],
+  name: ['INVALID_NAME', 'Enter a valid name.'],
+  title: ['INVALID_TITLE', 'Enter a valid meeting title.'],
+  startsAt: ['INVALID_ROOM_TIME', 'The scheduled start must be a valid ISO date and time.'],
+  endsAt: ['INVALID_ROOM_TIME', 'The scheduled end must be a valid ISO date and time.'],
+};
 
 export function configureApp(app: INestApplication) {
   const settings = app.get(Settings);
@@ -21,7 +29,7 @@ export function configureApp(app: INestApplication) {
     response.setHeader('Cache-Control', 'no-store');
     if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)
       && (!settings.allowsOrigin(request.headers.origin) || request.headers['sec-fetch-site'] === 'cross-site')) {
-      response.status(403).json({ message: 'Заборонене джерело запиту.' });
+      response.status(403).json({ code: 'ORIGIN_FORBIDDEN', message: 'The request origin is forbidden.' });
       return;
     }
     next();
@@ -35,9 +43,11 @@ export function configureApp(app: INestApplication) {
     whitelist: true,
     forbidNonWhitelisted: true,
     validationError: { target: false, value: false },
-    exceptionFactory: (errors) => new BadRequestException(errors.some(item => item.property === 'email')
-      ? 'Введіть коректну електронну адресу.'
-      : 'Введіть коректні дані та перевірте формат запиту.'),
+    exceptionFactory: (errors) => {
+      const [code, message] = validationDiagnostics[errors.find(item => Object.hasOwn(validationDiagnostics, item.property))?.property ?? '']
+        ?? ['VALIDATION_FAILED', 'The request does not match the expected format.'];
+      return apiError(400, code, message);
+    },
   }));
 }
 
@@ -46,12 +56,12 @@ async function bootstrap() {
   configureApp(app);
   app.enableShutdownHooks();
   await app.listen(app.get(Settings).port, '0.0.0.0');
-  console.log('Бекенд готовий приймати запити.');
+  console.log('Backend is ready to accept requests.');
 }
 
 if (require.main === module) {
   void bootstrap().catch(() => {
-    console.error('Бекенд не запустився. Перевірте конфігурацію і підключення до бази даних.');
+    console.error('Backend startup failed. Check its configuration and database connection.');
     process.exit(1);
   });
 }

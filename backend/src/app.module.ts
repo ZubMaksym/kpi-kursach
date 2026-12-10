@@ -1,4 +1,5 @@
-import { Controller, Get, Injectable, Module, ServiceUnavailableException } from '@nestjs/common';
+import { apiError } from './common/http-errors';
+import { Controller, Get, Injectable, Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { SkipThrottle, ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AuthModule } from './auth/auth.module';
@@ -21,7 +22,7 @@ class HealthController {
       await this.db.$queryRaw`SELECT 1`;
       return { ok: true };
     } catch {
-      throw new ServiceUnavailableException('База даних недоступна.');
+      throw apiError(503, 'DATABASE_UNAVAILABLE', 'The database is unavailable.');
     }
   }
 }
