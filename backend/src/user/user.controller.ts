@@ -1,6 +1,7 @@
+import { apiError } from '../common/http-errors';
 import {
-  BadRequestException, Body, Controller, Delete, ForbiddenException, Get,
-  NotFoundException, Patch, Post, Req, Res, StreamableFile, UploadedFile, UseGuards, UseInterceptors,
+  Body, Controller, Delete, Get,
+  Patch, Post, Req, Res, StreamableFile, UploadedFile, UseGuards, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
@@ -48,7 +49,7 @@ export class UserController {
     const user = await this.db.user.findUnique({
       where: { id: request.account.user.id }, select: { avatar: true },
     });
-    if (!user?.avatar) throw new NotFoundException('Аватар не знайдено.');
+    if (!user?.avatar) throw apiError(404, 'AVATAR_NOT_FOUND', 'The avatar was not found.');
     return new StreamableFile(Buffer.from(user.avatar), { type: 'image/webp', length: user.avatar.length });
   }
 
@@ -57,7 +58,7 @@ export class UserController {
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: avatarLimit, files: 1, fields: 0 } }))
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async upload(@Req() request: AccountRequest, @UploadedFile() file?: Express.Multer.File) {
-    if (!file?.size) throw new BadRequestException('Виберіть файл аватара.');
+    if (!file?.size) throw apiError(400, 'AVATAR_REQUIRED', 'Select an avatar file.');
     const avatar = await normalizeAvatar(file.buffer);
     const user = await this.db.user.update({
       where: { id: request.account.user.id },
@@ -77,7 +78,7 @@ export class UserController {
     const user = await this.db.user.findUnique({ where: { id }, select: { passwordHash: true } });
     if (!user || Buffer.byteLength(input.password, 'utf8') > 72 || input.password.includes('\0')
       || !await bcrypt.compare(input.password, user.passwordHash)) {
-      throw new ForbiddenException('Пароль неправильний.');
+      throw apiError(403, 'INCORRECT_PASSWORD', 'The password is incorrect.');
     }
     try {
       const deleted = await this.db.user.delete({
@@ -87,7 +88,7 @@ export class UserController {
       for (const { code } of deleted.rooms) this.events.emit('revoked', { code });
       this.events.emit('revoked', { sessionIds: deleted.sessions.map(({ id }) => id) });
     } catch (error) {
-      if (prismaError(error, 'P2025')) throw new ForbiddenException('Пароль неправильний.');
+      if (prismaError(error, 'P2025')) throw apiError(403, 'INCORRECT_PASSWORD', 'The password is incorrect.');
       throw error;
     }
     this.sessions.clearAccount(response);
@@ -103,6 +104,6 @@ export async function normalizeAvatar(bytes: Buffer) {
     if (!metadata.format || !['jpeg', 'png', 'webp'].includes(metadata.format)) throw new Error();
     return await image.rotate().resize(512, 512, { fit: 'inside', withoutEnlargement: true }).webp().toBuffer();
   } catch {
-    throw new BadRequestException('Аватар має бути справжнім зображенням PNG, JPEG або WebP до 4096 × 4096 пікселів.');
+    throw apiError(400, 'INVALID_AVATAR', 'The avatar must be a valid PNG, JPEG, or WebP image up to 4096 by 4096 pixels.');
   }
 }

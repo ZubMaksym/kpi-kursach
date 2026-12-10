@@ -1,0 +1,51 @@
+import { expect } from '@playwright/test';
+import { meeting, result, test, testEmail } from './fixtures';
+
+test('Аватар організатора й піднята рука видимі в іншого учасника', async ({ owner, browser, page: guest }) => {
+  await guest.setContent('<div style="width:48px;height:48px;background:#155a8c"></div>');
+  const avatar = await guest.locator('div').screenshot();
+  await result(await owner.post('/api/users/me/avatar', {
+    multipart: { file: { name: 'avatar.png', mimeType: 'image/png', buffer: avatar } },
+  }));
+  const room = await result(await owner.post('/api/rooms', { data: meeting }));
+  const host = await browser.newPage({ storageState: await owner.storageState() });
+  try {
+    await host.goto(room.inviteUrl);
+    await host.getByRole('button', { name: 'Приєднатися до конференції' }).click();
+    await expect(host.getByText('Наживо', { exact: true })).toBeVisible();
+    await guest.goto(room.inviteUrl);
+    await guest.getByLabel('Ваше ім’я').fill('Гість із запитанням');
+    await guest.getByRole('button', { name: 'Приєднатися до конференції' }).click();
+    for (const page of [host, guest]) {
+      const photo = page.locator('.tile .avatar img').first();
+      await expect(photo).toBeVisible();
+      await expect.poll(() => photo.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+    }
+    await guest.getByRole('button', { name: /Підняти руку/ }).click();
+    await host.getByRole('button', { name: 'Панель керування учасниками' }).click();
+    const row = host.getByRole('dialog').getByRole('listitem').filter({ hasText: 'Гість із запитанням' });
+    await expect(row).toContainText(/рук[ау]|руку/i);
+    await guest.getByRole('button', { name: /Опустити руку/ }).click();
+    await expect(row).not.toContainText(/рук[ау]|руку/i);
+  } finally {
+    await host.close();
+  }
+});
+
+test('Діагностика API англійською, повідомлення про довгий пароль у формі зрозуміле українською', async ({ page }) => {
+  const password = 'ДовгийПароль8'.repeat(9);
+  const email = testEmail();
+  const response = await page.request.post('/api/auth/register', { data: { email, name: 'Леся', password } });
+  expect(response.status()).toBe(400);
+  const diagnostic = await response.json();
+  expect(diagnostic.code).toMatch(/^[A-Z][A-Z0-9_]+$/);
+  expect(diagnostic.message).toMatch(/[a-z]/i);
+  expect(diagnostic.message).not.toMatch(/[а-яіїє]/iu);
+  await page.goto('/register');
+  await page.getByLabel('Ім’я', { exact: true }).fill('Леся');
+  await page.getByLabel('Електронна пошта', { exact: true }).fill(email);
+  await page.getByLabel('Пароль', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Створити акаунт' }).click();
+  await expect(page.getByRole('main').getByRole('alert')).toContainText(/парол/i);
+  await expect(page.getByRole('main')).not.toContainText(/байт|UTF-?8|bcrypt|\b72\b/i);
+});

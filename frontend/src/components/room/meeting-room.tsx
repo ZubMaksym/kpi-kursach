@@ -1,12 +1,12 @@
 'use client';
 
 import {
-  Camera, CameraOff, Circle, DoorOpen, Download, Link2, MessageSquare, Mic, MicOff, MonitorUp,
-  Settings2, Square, UsersRound,
+  Camera, CameraOff, Circle, DoorOpen, Download, Hand, Link2, LockKeyhole, MessageSquare,
+  Mic, MicOff, MonitorUp, Settings2, Square, UsersRound,
 } from 'lucide-react';
 import { ConnectionState } from 'livekit-client';
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
-import { errorMessage, type Admission } from '@/lib/api';
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode, type Ref } from 'react';
+import { errorMessage, type Admission, type MediaSource } from '@/lib/api';
 import { displayDuration } from '@/lib/presentation';
 import { InvitationDialog } from '@/components/meeting-forms';
 import { Modal } from '@/components/forms';
@@ -20,8 +20,10 @@ import { useSignal } from './use-signal';
 import { TrackAudio, VideoGrid } from './video-grid';
 
 type Panel = 'settings' | 'participants' | 'leave' | 'invite' | 'record';
+const mediaLabel = { mic: 'мікрофон', camera: 'камеру' } as const;
+const mediaSources = ['mic', 'camera'] as const;
 
-function Control({ text, label, children, onClick, pressed, inactive, disabled }: {
+function Control({ text, label, children, onClick, pressed, inactive, disabled, buttonRef }: {
   text: string;
   label?: string;
   children: ReactNode;
@@ -29,8 +31,9 @@ function Control({ text, label, children, onClick, pressed, inactive, disabled }
   pressed?: boolean;
   inactive?: boolean;
   disabled?: boolean;
+  buttonRef?: Ref<HTMLButtonElement>;
 }) {
-  return <button type="button" className={`room-control${inactive ? ' control-muted' : ''}`} aria-label={text}
+  return <button ref={buttonRef} type="button" className={`room-control${inactive ? ' control-muted' : ''}`} aria-label={text}
     title={text} aria-pressed={pressed} onClick={onClick} disabled={disabled}>
     {children}{label && <span className="control-label">{label}</span>}
   </button>;
@@ -59,10 +62,13 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
   const [chatOpen, setChatOpen] = useState(() => typeof window !== 'undefined' && window.matchMedia('(min-width: 701px)').matches);
   const [unmuteRequest, setUnmuteRequest] = useState(false);
   const [mediaStatus, setMediaStatus] = useState('');
+  const [pendingRequest, setPendingRequest] = useState<MediaSource | null>(null);
+  const [handPending, setHandPending] = useState(false);
   const [error, setError] = useState('');
   const [ending, setEnding] = useState(false);
   const initialized = useRef(false);
   const exited = useRef(false);
+  const participantsButton = useRef<HTMLButtonElement>(null);
   const live = useLiveKit(admission, preferences, exit);
   const connected = live.mediaConnection === ConnectionState.Connected;
   const signal = useSignal(admission, {
@@ -70,7 +76,24 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
     onMute(source) {
       if (source === 'mic') setUnmuteRequest(false);
       live.forceMute(source);
-      setMediaStatus(source === 'mic' ? 'Модератор вимкнув ваш мікрофон.' : 'Модератор вимкнув вашу камеру.');
+      setMediaStatus(`Організатор вимкнув ${mediaLabel[source]}. Ви можете надіслати запит на ввімкнення.`);
+    },
+    onMediaPermission(source, allow) {
+      setMediaStatus(allow ? `Організатор дозволив увімкнути ${mediaLabel[source]}.`
+        : `Організатор відхилив запит на ${mediaLabel[source]}.`);
+    },
+    onSelfChanged(next, previous, resync) {
+      const statuses: string[] = [];
+      for (const source of mediaSources) {
+        if (next[`${source}Locked`] && (resync || !previous?.[`${source}Locked`])) live.forceMute(source);
+        if (!resync) continue;
+        if (previous?.[`${source}Locked`] && !next[`${source}Locked`]) {
+          statuses.push(`Організатор дозволив увімкнути ${mediaLabel[source]}.`);
+        } else if (previous?.[`${source}Requested`] && !next[`${source}Requested`]) {
+          statuses.push(`Запит на ${mediaLabel[source]} більше не очікує відповіді.`);
+        }
+      }
+      if (statuses.length) setMediaStatus(statuses.join(' '));
     },
     onUnmuteRequest() {
       setPanel(null);
@@ -89,8 +112,12 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
   });
   const deviceList = useDevices();
   const { setEnabled, mic, camera } = live;
-  const { ready, send, version } = signal;
-  const controlsDisabled = !connected || !signal.ready || Boolean(live.pending);
+  const { getSelf, ready, send, version } = signal;
+  const self = signal.participants.find(member => member.id === participant.id) ?? participant;
+  const controlsDisabled = !connected || !ready || Boolean(live.pending);
+  const awaitingMedia = mediaSources.filter(source => self[`${source}Requested`]).map(source => mediaLabel[source]);
+  const requestsToReview = host
+    ? signal.participants.reduce((total, member) => total + Number(Boolean(member.micRequested)) + Number(Boolean(member.cameraRequested)), 0) : 0;
 
   function exit(reason: string) {
     if (exited.current) return;
@@ -102,20 +129,22 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
     if (!ready || !connected || initialized.current) return;
     initialized.current = true;
     async function startSelectedMedia() {
-      if (preferences.mic) await setEnabled('mic', true);
-      if (preferences.camera) await setEnabled('camera', true);
+      for (const source of mediaSources) {
+        const current = getSelf();
+        if (current && !current[`${source}Locked`] && preferences[source]) await setEnabled(source, true);
+      }
     }
     void startSelectedMedia();
-  }, [connected, setEnabled, preferences.camera, preferences.mic, ready]);
+  }, [connected, getSelf, setEnabled, preferences, ready]);
 
   useEffect(() => {
-    if (!ready || !connected) return;
+    if (!ready || !connected || !getSelf()) return;
     let active = true;
-    void send('media:state', { mic, camera }).catch(problem => {
+    void send('media:state', { mic: mic && !self.micLocked, camera: camera && !self.cameraLocked }).catch(problem => {
       if (active) setError(errorMessage(problem));
     });
     return () => { active = false; };
-  }, [connected, camera, mic, ready, send, version]);
+  }, [connected, camera, getSelf, mic, ready, self.cameraLocked, self.micLocked, send, version]);
 
   function leave() {
     local.stop();
@@ -136,10 +165,39 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
     }
   }
 
-  function toggleMic() {
+  async function toggleMedia(source: MediaSource) {
+    const current = getSelf();
+    if (!current || controlsDisabled) return;
     setMediaStatus('');
-    setUnmuteRequest(false);
-    void live.setEnabled('mic', !live.mic);
+    setError('');
+    if (source === 'mic') setUnmuteRequest(false);
+    if (!current[`${source}Locked`]) {
+      await setEnabled(source, !live[source]);
+      return;
+    }
+    if (current[`${source}Requested`] || pendingRequest) return;
+    setPendingRequest(source);
+    try {
+      await send('media:request-enable', { source });
+    } catch (problem) {
+      setError(errorMessage(problem));
+    } finally {
+      setPendingRequest(null);
+    }
+  }
+
+  async function toggleHand() {
+    const current = getSelf();
+    if (!current || handPending) return;
+    setError('');
+    setHandPending(true);
+    try {
+      await send('hand:set', { raised: !current.handRaised });
+    } catch (problem) {
+      setError(errorMessage(problem));
+    } finally {
+      setHandPending(false);
+    }
   }
 
   function toggleChat() { setChatOpen(open => !open); }
@@ -174,6 +232,12 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
         {connected && !live.mic && !live.camera && !live.sharing && <p className="view-mode" role="status">Режим перегляду</p>}
         <Notice>{live.error || error || local.error}</Notice>
         {mediaStatus && <p className="room-status" role="status">{mediaStatus}</p>}
+        {awaitingMedia.length > 0 && <p className="room-status" role="status">Очікуємо дозволу на {awaitingMedia.join(' та ')}.</p>}
+        {host && <div className={requestsToReview > 0 ? 'room-requests' : 'sr-only'}>
+          <span role="status">{requestsToReview > 0 ? `Запити на мікрофон і камеру · ${requestsToReview}` : ''}</span>
+          {requestsToReview > 0 && <button className="button button-small" aria-haspopup="dialog"
+            onClick={event => openPanel('participants', event.currentTarget)}>Розглянути запити</button>}
+        </div>}
         {local.status && <Notice success>{local.status}</Notice>}
         {local.latest && <button className="button button-small room-download" onClick={local.downloadLatest}>
           <Download size={16} /> Завантажити останній запис
@@ -181,7 +245,8 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
         {!live.audioAvailable && <button className="button button-outline room-download" onClick={() => void live.startAudio()}>
           Увімкнути звук конференції
         </button>}
-        {live.members.length ? <VideoGrid members={live.members} /> : <Loading label="Підключаємо відеозв’язок…" />}
+        {live.members.length ? <VideoGrid members={live.members} participants={signal.participants.length ? signal.participants : [self]} />
+          : <Loading label="Підключаємо відеозв’язок…" />}
         {live.audio.map(track => <TrackAudio key={track.sid ?? track.mediaStreamTrack.id} track={track} />)}
       </div>
       <div className="chat-surface" hidden={!chatOpen}>
@@ -192,20 +257,34 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
 
     <footer className="room-controls" aria-label="Керування конференцією">
       <div className="room-controls-media">
-      <Control label="Мікрофон" text={live.mic ? 'Вимкнути мікрофон' : 'Увімкнути мікрофон'} pressed={live.mic} inactive={!live.mic}
-        disabled={controlsDisabled} onClick={toggleMic}>{live.mic ? <Mic size={20} /> : <MicOff size={20} />}</Control>
-      <Control label="Камера" text={live.sharing ? 'Камеру вимкнено під час демонстрації екрана' : live.camera ? 'Вимкнути камеру' : 'Увімкнути камеру'}
-        pressed={live.camera} inactive={!live.camera} disabled={controlsDisabled || live.sharing} onClick={() => {
-          setMediaStatus('');
-          void live.setEnabled('camera', !live.camera);
-        }}>{live.camera ? <Camera size={20} /> : <CameraOff size={20} />}</Control>
+      {mediaSources.map(source => {
+        const locked = self[`${source}Locked`];
+        const requested = self[`${source}Requested`];
+        const sending = pendingRequest === source;
+        const enabled = live[source] && !locked;
+        const label = source === 'mic' ? 'Мікрофон' : 'Камера';
+        const Icon = source === 'mic' ? (enabled ? Mic : MicOff) : (enabled ? Camera : CameraOff);
+        const action = requested ? 'Запит на' : locked ? 'Запросити дозвіл на' : enabled ? 'Вимкнути' : 'Увімкнути';
+        return <Control key={source} label={label}
+          text={sending && !requested ? `Надсилаємо запит на ${mediaLabel[source]}` : `${action} ${mediaLabel[source]}${requested ? ' надіслано' : ''}`}
+          pressed={locked ? undefined : enabled} inactive={!enabled}
+          disabled={controlsDisabled || requested || Boolean(pendingRequest)} onClick={() => void toggleMedia(source)}>
+          <span className="media-control-icon" aria-hidden="true">
+            <Icon size={20} />
+            {locked && <span className="media-control-lock"><LockKeyhole size={11} /></span>}
+          </span>
+        </Control>;
+      })}
       <Control label="Екран" text={live.sharing ? 'Зупинити демонстрацію екрана' : 'Демонструвати екран'} pressed={live.sharing}
         disabled={controlsDisabled} onClick={() => void live.setEnabled('screen', !live.sharing)}><MonitorUp size={20} /></Control>
+      <Control label="Рука" text={self.handRaised ? 'Опустити руку' : 'Підняти руку'} pressed={self.handRaised}
+        disabled={!ready || handPending} onClick={() => void toggleHand()}><Hand size={20} /></Control>
       <Control text="Налаштування пристроїв" onClick={event => { void deviceList.refresh(); openPanel('settings', event.currentTarget); }}><Settings2 size={20} /></Control>
       </div>
       <div className="room-controls-social">
       <Control label="Чат" text={chatOpen ? 'Сховати чат кімнати' : 'Відкрити чат кімнати'} pressed={chatOpen} onClick={toggleChat}><MessageSquare size={20} /></Control>
-      <Control label="Учасники" text={host ? 'Панель керування учасниками' : 'Учасники зустрічі'} onClick={event => openPanel('participants', event.currentTarget)}><UsersRound size={20} /></Control>
+      <Control buttonRef={participantsButton} label="Учасники" text={host ? 'Панель керування учасниками' : 'Учасники зустрічі'}
+        onClick={event => openPanel('participants', event.currentTarget)}><UsersRound size={20} /></Control>
       <Control text="Запросити учасників" onClick={event => openPanel('invite', event.currentTarget)}><Link2 size={20} /></Control>
       {host && owner && <Control text={local.state === 'recording' ? 'Зупинити запис' : 'Розпочати запис'}
         pressed={local.state === 'recording'} disabled={local.state === 'starting' || local.state === 'saving' || !connected || !signal.ready}
@@ -225,7 +304,10 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
       </div>
     </Modal>}
     {panel === 'participants' && <ModeratorPanel participants={signal.participants} self={participant.id} isHost={host}
-      locked={signal.locked} ready={signal.ready} send={signal.send} returnFocus={panelTrigger} onClose={() => setPanel(null)} />}
+      locked={signal.locked} ready={signal.ready} send={signal.send} returnFocus={panelTrigger} onClose={() => {
+        setPanel(null);
+        if (!panelTrigger?.isConnected) requestAnimationFrame(() => participantsButton.current?.focus());
+      }} />}
     {panel === 'invite' && <InvitationDialog room={room} expectedUserId={owner ?? null} returnFocus={panelTrigger} onClose={() => setPanel(null)} />}
     {panel === 'leave' && <Modal title="Покинути зустріч?" returnFocus={panelTrigger} onClose={() => { if (!ending) setPanel(null); }}>
       <div className="form">
@@ -252,8 +334,13 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
         <p className="muted">Організатор просить вас увімкнути мікрофон.</p>
         <div className="actions actions-end">
           <button className="button" onClick={() => setUnmuteRequest(false)}>Не зараз</button>
-          <button className="button button-primary" disabled={controlsDisabled}
-            onClick={() => { setUnmuteRequest(false); void live.setEnabled('mic', true); }}>Увімкнути мікрофон</button>
+          <button className="button button-primary" disabled={controlsDisabled || self.micLocked}
+            onClick={() => {
+              const current = getSelf();
+              if (!current || current.micLocked) return;
+              setUnmuteRequest(false);
+              void setEnabled('mic', true);
+            }}>Увімкнути мікрофон</button>
         </div>
       </div>
     </Modal>}

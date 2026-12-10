@@ -1,4 +1,5 @@
-import { BadRequestException, ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { apiError } from '../common/http-errors';
+import { Injectable } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Audit } from '../common/audit';
@@ -40,7 +41,7 @@ export class AuthService {
       this.audit.write('auth.register');
       return { user: publicUser(user), token: this.sessions.accountToken(user.id, session.id) };
     } catch (error) {
-      if (prismaError(error, 'P2002')) throw new ConflictException('Цю електронну адресу вже зареєстровано.');
+      if (prismaError(error, 'P2002')) throw apiError(409, 'EMAIL_ALREADY_REGISTERED', 'This email address is already registered.');
       throw error;
     }
   }
@@ -131,5 +132,5 @@ function newSession() {
   return { id: randomUUID(), expiresAt: new Date(Date.now() + accountLifetime * 1000) };
 }
 
-function loginDenied() { return new UnauthorizedException('Неправильна електронна адреса або пароль.'); }
-function invalidReset() { return new BadRequestException('Посилання для відновлення недійсне або прострочене.'); }
+function loginDenied() { return apiError(401, 'INVALID_CREDENTIALS', 'The email address or password is incorrect.'); }
+function invalidReset() { return apiError(400, 'INVALID_RESET_TOKEN', 'The password reset link is invalid or has expired.'); }

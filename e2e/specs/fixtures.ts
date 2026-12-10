@@ -1,3 +1,4 @@
+import { mailboxApi } from '../environment';
 import { expect, test as base, type APIRequestContext, type APIResponse, type TestInfo } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -43,17 +44,16 @@ export const test = base.extend<{ owner: APIRequestContext }>({
 
 export const meeting = { title: 'Командний дзвінок', allowGuests: true, generatePassword: false };
 
-const mailbox = 'http://127.0.0.1:8025/api/v1';
 type Letter = { ID: string; To: { Address: string }[] };
 
 export async function readTestMail(client: APIRequestContext, email: string) {
   let id: string | undefined;
   await expect.poll(async () => {
-    const box = await result(await client.get(`${mailbox}/messages`));
+    const box = await result(await client.get(`${mailboxApi}/messages`));
     id = box.messages.find((letter: Letter) => letter.To.some(to => to.Address === email))?.ID;
     return !!id;
   }).toBe(true);
-  const mail = await result(await client.get(`${mailbox}/message/${id}`));
-  await client.delete(`${mailbox}/messages`, { data: { IDs: [id] } });
+  const mail = await result(await client.get(`${mailboxApi}/message/${id}`));
+  await client.delete(`${mailboxApi}/messages`, { data: { IDs: [id] } });
   return mail.Text as string;
 }

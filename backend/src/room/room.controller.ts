@@ -1,5 +1,6 @@
+import { apiError } from '../common/http-errors';
 import {
-  Body, CanActivate, Controller, ExecutionContext, ForbiddenException, Get, Injectable, Param,
+  Body, CanActivate, Controller, Delete, ExecutionContext, Get, Injectable, Param,
   Post, Req, Res, StreamableFile, UploadedFile, UseGuards, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -23,7 +24,7 @@ export class FileAccessGuard implements CanActivate {
     const token = /^Bearer ([\w.-]+)$/i.exec(request.headers.authorization || '')?.[1];
     request.credentials = this.access.verify(token);
     if (request.credentials.code !== request.params.code) {
-      throw new ForbiddenException('Токен належить іншій кімнаті.');
+      throw apiError(403, 'WRONG_ROOM_TOKEN', 'The token belongs to another room.');
     }
     await this.access.authorize(request.credentials);
     return true;
@@ -59,6 +60,15 @@ export class RoomController {
     return this.rooms.create(request.account.user.id, input);
   }
 
+  @Delete(':code')
+  @UseGuards(AccountGuard)
+  @CheckExpectedAccount()
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  async deleteRoom(@Param('code') code: string, @Req() request: AccountRequest) {
+    await this.rooms.deleteRoom(code, request.account.user.id);
+    return { ok: true };
+  }
+
   @Post(':code/invite')
   @UseGuards(AccountGuard)
   @CheckExpectedAccount()
@@ -77,6 +87,13 @@ export class RoomController {
     const account = await this.sessions.readAccount(request);
     assertExpectedAccount(request, account);
     return this.rooms.join(code, account, account ? null : this.sessions.guestId(request, response), input);
+  }
+
+  @Get(':code/participants/:id/avatar')
+  async avatar(@Param('code') code: string, @Param('id') id: string, @Req() request: Request) {
+    const account = await this.sessions.readAccount(request);
+    const avatar = await this.rooms.participantAvatar(code, id, account, account ? null : this.sessions.readGuestId(request));
+    return new StreamableFile(Buffer.from(avatar), { type: 'image/webp', length: avatar.length });
   }
 
   @Post(':code/files')

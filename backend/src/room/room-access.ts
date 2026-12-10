@@ -1,10 +1,10 @@
-import {
-  ForbiddenException, GoneException, Injectable, NotFoundException, UnauthorizedException,
-} from '@nestjs/common';
+import { apiError } from '../common/http-errors';
+import { Injectable } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { codePattern, uuidPattern } from '../common/input';
 import { PrismaService } from '../common/prisma';
 import type { Room } from '../generated/prisma/client';
+import { calendarEventEnd } from './calendar-invitation';
 
 export type RoomCredentials = { code: string; memberId: string; sessionId: string | null };
 type RoomClaims = { code?: string; sub?: string; sid?: string | null; exp?: number };
@@ -13,6 +13,7 @@ const issuer = 'conference-backend';
 @Injectable()
 export class RoomAccess {
   private readonly operations = new Map<string, Promise<void>>();
+  private readonly presence = new Map<string, Set<object>>();
 
   constructor(private readonly db: PrismaService, private readonly jwt: JwtService) {}
 
@@ -39,7 +40,7 @@ export class RoomAccess {
     if (credentials.expiresAt !== undefined && credentials.expiresAt <= Date.now()) throw invalidRoomToken();
     const member = await this.db.roomMember.findUnique({
       where: { id: credentials.memberId },
-      include: { room: true, session: { select: { expiresAt: true } } },
+      include: { room: true, session: { select: { expiresAt: true } }, user: { select: { avatarVersion: true } } },
     });
     if (!member || member.room.code !== credentials.code
       || (credentials.sessionId !== undefined && member.sessionId !== credentials.sessionId)) {
@@ -64,6 +65,26 @@ export class RoomAccess {
     return this.db.roomBan.findUnique({ where: { roomId_principal: { roomId, principal } } });
   }
 
+  trackPresence(code: string, connection: object, active: boolean) {
+    if (active) {
+      const connections = this.presence.get(code) ?? new Set<object>();
+      connections.add(connection);
+      this.presence.set(code, connections);
+    } else {
+      const connections = this.presence.get(code);
+      connections?.delete(connection);
+      if (connections?.size === 0) this.presence.delete(code);
+    }
+  }
+
+  hasPresence(code: string) {
+    return this.presence.has(code);
+  }
+
+  activeRoomCodes() {
+    return [...this.presence.keys()];
+  }
+
   async exclusive<T>(code: string, task: () => Promise<T>): Promise<T> {
     const previous = this.operations.get(code);
     let release!: () => void;
@@ -81,15 +102,39 @@ export class RoomAccess {
 
 export type AdmittedMember = Awaited<ReturnType<RoomAccess['authorize']>>;
 
+export function scheduledEnd(room: Pick<Room, 'scheduledAt' | 'endsAt'>) {
+  return room.endsAt ?? (room.scheduledAt ? calendarEventEnd(room.scheduledAt) : null);
+}
+
+export function participantState(code: string, member: Pick<AdmittedMember['member'],
+  'id' | 'displayName' | 'handRaised' | 'micLocked' | 'cameraLocked' | 'micRequested' | 'cameraRequested' | 'user'>,
+  isHost: boolean, mic = false, camera = false,
+) {
+  return {
+    id: member.id,
+    name: member.displayName,
+    isHost,
+    avatarUrl: member.user?.avatarVersion
+      ? `/api/rooms/${code}/participants/${member.id}/avatar?v=${member.user.avatarVersion}` : null,
+    handRaised: member.handRaised,
+    micLocked: member.micLocked,
+    cameraLocked: member.cameraLocked,
+    micRequested: member.micRequested,
+    cameraRequested: member.cameraRequested,
+    mic: mic && !member.micLocked,
+    camera: camera && !member.cameraLocked,
+  };
+}
+
 export function requireHost(room: Room, userId: string | null | undefined) {
-  if (room.ownerId !== userId) throw new ForbiddenException('Ця дія доступна тільки організатору.');
+  if (room.ownerId !== userId) throw apiError(403, 'HOST_REQUIRED', 'Only the organizer can perform this action.');
 }
 
 export function banKey(member: { userId: string | null; principal: string }) {
   return member.userId ? `u:${member.userId}` : member.principal;
 }
 
-export function missingRoom() { return new NotFoundException('Кімнату не знайдено.'); }
-export function endedRoom() { return new GoneException('Зустріч завершилася.'); }
-export function bannedMember() { return new ForbiddenException('Доступ до цієї кімнати відкликано.'); }
-export function invalidRoomToken() { return new UnauthorizedException('Потрібен дійсний токен кімнати.'); }
+export function missingRoom() { return apiError(404, 'ROOM_NOT_FOUND', 'The room was not found.'); }
+export function endedRoom() { return apiError(410, 'ROOM_ENDED', 'The meeting has ended.'); }
+export function bannedMember() { return apiError(403, 'ROOM_ACCESS_REVOKED', 'Access to this room was revoked.'); }
+export function invalidRoomToken() { return apiError(401, 'INVALID_ROOM_TOKEN', 'A valid room token is required.'); }

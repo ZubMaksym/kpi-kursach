@@ -1,3 +1,4 @@
+import { appOrigin } from '../environment';
 import { expect, type Page } from '@playwright/test';
 import { meeting, password, removeTestAccount, result, test, testEmail } from './fixtures';
 
@@ -55,9 +56,10 @@ test('Кабінет · реєстрація, планування, повтор
     await page.getByRole('button', { name: /Зберегти та згенерувати/ }).click();
     await expect(page.getByRole('heading', { name: 'Зустріч заплановано' })).toBeVisible();
     const link = await page.getByLabel('Посилання для запрошення').inputValue();
-    expect(link).toMatch(/^https:\/\/localhost:8443\/rooms\/[a-f0-9]{16}$/);
+    expect(new URL(link).origin).toBe(appOrigin);
+    expect(new URL(link).pathname).toMatch(/^\/rooms\/[a-f0-9]{16}$/);
     await page.getByRole('button', { name: 'Вийти' }).click();
-    await expect(page).toHaveURL('https://localhost:8443/');
+    await expect(page).toHaveURL(appOrigin + '/');
     await page.setViewportSize({ width: 375, height: 812 });
     await assertWidth(page);
     await page.getByLabel('Електронна пошта', { exact: true }).fill(email);

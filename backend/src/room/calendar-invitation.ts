@@ -1,5 +1,7 @@
+export const defaultMeetingDurationMs = 60 * 60 * 1000;
+
 export function calendarEventEnd(startsAt: Date) {
-  return new Date(startsAt.getTime() + 60 * 60 * 1000);
+  return new Date(startsAt.getTime() + defaultMeetingDurationMs);
 }
 
 function calendarDate(date: Date) {
@@ -25,9 +27,12 @@ function foldCalendarLine(value: string) {
   return result;
 }
 
-export function calendarInvitation(room: { id: string; title: string; createdAt: Date }, startsAt: Date, inviteUrl: string) {
+export function calendarInvitation(
+  room: { id: string; title: string; createdAt: Date }, startsAt: Date, inviteUrl: string,
+  endsAt = calendarEventEnd(startsAt),
+) {
   const start = calendarDate(startsAt);
-  const end = calendarDate(calendarEventEnd(startsAt));
+  const end = calendarDate(endsAt);
   const description = `Приєднатися до зустрічі: ${inviteUrl}`;
   const googleUrl = new URL('https://calendar.google.com/calendar/render');
   googleUrl.search = new URLSearchParams({

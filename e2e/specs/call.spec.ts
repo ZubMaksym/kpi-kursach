@@ -78,8 +78,17 @@ test('UC-4–7 · дзвінок в інтерфейсі, чат, демонст
     await expect(button(host, 'Вимкнути камеру')).toBeEnabled();
     await button(host, 'Демонструвати екран').click();
     await expect(guest.getByText(/Демонстрація екрана · Організатор/)).toBeVisible();
-    await expect(button(host, 'Камеру вимкнено під час демонстрації екрана')).toBeDisabled();
-    await expect(guest.getByText('Організатор', { exact: true })).toHaveCount(0);
+    await expect(button(host, 'Вимкнути камеру')).toBeEnabled();
+    await expect.poll(() => guest.locator('video').evaluateAll(nodes =>
+      nodes.filter(node => node instanceof HTMLVideoElement && node.videoWidth > 0 && node.currentTime > 0).length)).toBeGreaterThanOrEqual(3);
+    await expect.poll(() => guest.locator('.tile-screen video').evaluateAll(nodes =>
+      nodes.filter(node => node instanceof HTMLVideoElement && node.videoWidth > 0).length)).toBe(2);
+    for (const viewer of [guest, host]) {
+      await button(viewer, 'Повноекранний режим').click();
+      await expect.poll(() => viewer.evaluate(() => !!document.fullscreenElement)).toBe(true);
+      await viewer.keyboard.press('Escape');
+      await expect.poll(() => viewer.evaluate(() => !!document.fullscreenElement)).toBe(false);
+    }
     await button(host, 'Зупинити демонстрацію екрана').click();
     await expect(guest.getByText(/Демонстрація екрана · Організатор/)).toHaveCount(0);
 
@@ -102,15 +111,31 @@ test('UC-4–7 · дзвінок в інтерфейсі, чат, демонст
     await button(host, 'Панель керування учасниками').click();
     const panel = host.getByRole('dialog');
     await panel.getByRole('button', { name: /Вимкнути звук.*Софія/ }).click();
-    await expect(button(guest, 'Увімкнути мікрофон')).toBeVisible();
+    await panel.getByRole('button', { name: /Вимкнути камеру.*Софія/ }).click();
+    const micRequest = button(guest, 'Запросити дозвіл на мікрофон');
+    const cameraRequest = button(guest, 'Запросити дозвіл на камеру');
+    await panel.getByRole('button', { name: 'Закрити' }).click();
+    await micRequest.click();
+    await cameraRequest.click();
+    const review = button(host, 'Розглянути запити');
+    await expect(review).toBeVisible();
+    await expect(button(guest, 'Розглянути запити')).toHaveCount(0);
+    await review.click();
+    await panel.getByRole('button', { name: /Відхилити запит на камеру/ }).click();
+    await expect(cameraRequest).toBeEnabled();
+    await panel.getByRole('button', { name: /Дозволити мікрофон/ }).click();
+    await expect(button(guest, 'Увімкнути мікрофон')).toBeEnabled();
+    await expect(review).toHaveCount(0);
+    await expect(cameraRequest).toBeEnabled();
     await panel.getByRole('button', { name: /Запросити звук.*Софія/ }).click();
     await guest.getByRole('dialog').getByRole('button', { name: 'Не зараз' }).click();
-    await expect(button(guest, 'Увімкнути мікрофон')).toBeVisible();
-    await panel.getByRole('button', { name: /Вимкнути камеру.*Софія/ }).click();
-    await expect(button(guest, 'Увімкнути камеру')).toBeVisible();
     await button(guest, 'Увімкнути мікрофон').click();
+    await cameraRequest.click();
+    await panel.getByRole('button', { name: /Дозволити камеру/ }).click();
+    await button(guest, 'Увімкнути камеру').click();
+    await expect(panel.getByRole('button', { name: /Вимкнути камеру.*Софія/ })).toBeEnabled();
     await button(host, 'Вимкнути мікрофони всім').click();
-    await expect(button(guest, 'Увімкнути мікрофон')).toBeVisible();
+    await expect(micRequest).toBeEnabled();
     await panel.getByRole('button', { name: /Видалити.*Софія/ }).click();
     await panel.getByRole('button', { name: 'Підтвердити видалення' }).click();
     await expect(guest.getByRole('heading', { name: /Вас видалено/ })).toBeVisible();

@@ -20,7 +20,7 @@ export class Settings {
       || this.livekitPublicUrl.pathname.replace(/\/$/, '') !== '/livekit'
       || this.livekitPublicUrl.host !== this.appUrl.host
       || (this.appUrl.protocol === 'https:' && this.livekitPublicUrl.protocol !== 'wss:')) {
-      throw new Error('Некоректна конфігурація URL застосунку або LiveKit.');
+      throw new Error('Invalid application or LiveKit URL configuration.');
     }
   }
 
@@ -32,7 +32,7 @@ export class Settings {
 function required(name: string, minimum = 1): string {
   const value = process.env[name];
   if (!value || value.length < minimum) {
-    throw new Error(`Задайте коректне значення ${name}.`);
+    throw new Error(`Set a valid value for ${name}.`);
   }
   return value;
 }

@@ -1,7 +1,4 @@
-import {
-  BadRequestException, ForbiddenException, HttpException, HttpStatus, NotFoundException,
-  OnModuleDestroy,
-} from '@nestjs/common';
+import { HttpException, HttpStatus, OnModuleDestroy } from '@nestjs/common';
 import {
   ConnectedSocket, MessageBody, SubscribeMessage, WebSocketGateway, WebSocketServer,
   type OnGatewayConnection, type OnGatewayDisconnect, type OnGatewayInit,
@@ -9,16 +6,17 @@ import {
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Server, type Socket } from 'socket.io';
 import { Audit } from '../common/audit';
-import { errorMessage } from '../common/http-errors';
+import { apiError, errorDetails } from '../common/http-errors';
 import { uuidPattern } from '../common/input';
 import { Settings } from '../common/settings';
 import { type Revocation, TransportEvents } from '../common/transport-events';
 import { ChatService } from '../room/chat.service';
 import { LiveKitService, type MediaSource } from '../room/livekit.service';
-import { type AdmittedMember, RoomAccess } from '../room/room-access';
+import { type AdmittedMember, endedRoom, participantState, RoomAccess } from '../room/room-access';
 import { RoomService } from '../room/room.service';
 
-type Participant = { id: string; name: string; isHost: boolean; mic: boolean; camera: boolean };
+type Participant = ReturnType<typeof participantState>;
+type ParticipantFlags = Pick<Participant, 'handRaised' | 'micLocked' | 'cameraLocked' | 'micRequested' | 'cameraRequested'>;
 type SocketData = {
   credentials?: ReturnType<RoomAccess['verify']>;
   participant?: Participant;
@@ -66,16 +64,20 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
       socket.data.revoked = true;
       socket.emit(entireRoom ? 'room:ended' : 'room:kicked', {});
       void socket.leave(channel(credentials.code));
+      this.access.trackPresence(credentials.code, socket, false);
       this.updateRecording(credentials.code, socket.id, false);
       changed.add(credentials.code);
       setTimeout(() => socket.disconnect(true), 250).unref();
     }
-    for (const code of changed) this.broadcastParticipants(code);
+    for (const code of changed) {
+      this.broadcastParticipants(code);
+      this.checkExpiration(code);
+    }
   };
 
   afterInit() {
     this.server.engine.use((request: IncomingMessage, _response: ServerResponse, next: (error?: Error) => void) => {
-      next(this.settings.allowsOrigin(request.headers.origin) ? undefined : new Error('Заборонене джерело підключення.'));
+      next(this.settings.allowsOrigin(request.headers.origin) ? undefined : new Error('The connection origin is forbidden.'));
     });
     this.server.use(async (socket, next) => {
       try {
@@ -85,8 +87,9 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
         next();
       } catch (error) {
         if (!(error instanceof HttpException)) this.audit.write('signal.connection_failed');
-        const failure = new Error(errorMessage(error)) as Error & { data: { status: number } };
-        failure.data = { status: error instanceof HttpException ? error.getStatus() : 500 };
+        const details = errorDetails(error);
+        const failure = new Error(details.message) as Error & { data: { status: number; code: string } };
+        failure.data = { status: error instanceof HttpException ? error.getStatus() : 500, code: details.code };
         next(failure);
       }
     });
@@ -99,11 +102,13 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
     try {
       await this.access.exclusive(credentials.code, async () => {
         const { room, member, isHost } = await this.access.authorize(credentials);
+        if (await this.rooms.expireEmpty(room)) throw endedRoom();
         const messages = await this.chat.history(room.id);
         if (!socket.connected || socket.data.revoked) return;
-        socket.data.participant = { id: member.id, name: member.displayName, isHost, mic: false, camera: false };
+        socket.data.participant = participantState(room.code, member, isHost);
         await socket.join(channel(credentials.code));
         if (!this.isInRoom(socket, credentials.code)) return;
+        this.access.trackPresence(credentials.code, socket, true);
         const expiresAt = Math.min(credentials.expiresAt, member.session?.expiresAt.getTime() ?? Infinity);
         socket.data.expiry = setTimeout(() => socket.disconnect(true), Math.max(0, expiresAt - Date.now())).unref();
         socket.emit('room:state', {
@@ -124,8 +129,10 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
     clearTimeout(socket.data.expiry);
     const code = socket.data.credentials?.code;
     if (!code) return;
+    this.access.trackPresence(code, socket, false);
     this.updateRecording(code, socket.id, false);
     if (socket.data.participant) this.broadcastParticipants(code);
+    this.checkExpiration(code);
   }
 
   onModuleDestroy() {
@@ -136,11 +143,16 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
 
   @SubscribeMessage('media:state')
   media(@ConnectedSocket() socket: RoomSocket, @MessageBody() input: unknown) {
-    return this.run(socket, false, ({ room }) => {
+    return this.run(socket, false, ({ room, member }) => {
       const value = object(input);
       if (typeof value.mic !== 'boolean' || typeof value.camera !== 'boolean') throw malformed();
-      Object.assign(socket.data.participant!, { mic: value.mic, camera: value.camera });
+      Object.assign(socket.data.participant!, {
+        mic: value.mic && !member.micLocked, camera: value.camera && !member.cameraLocked,
+      });
       this.broadcastParticipants(room.code);
+      if ((value.mic && member.micLocked) || (value.camera && member.cameraLocked)) {
+        throw apiError(403, 'MEDIA_LOCKED', 'The organizer locked this media source.');
+      }
     });
   }
 
@@ -149,9 +161,54 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
     return this.run(socket, false, (actor) => {
       const text = object(input).text;
       if (typeof text !== 'string' || !text.trim() || [...text.trim()].length > 2000) {
-        throw new BadRequestException('Повідомлення має містити від 1 до 2000 символів.');
+        throw apiError(400, 'INVALID_MESSAGE', 'Messages must contain between 1 and 2000 characters.');
       }
       return this.chat.send(actor, text.trim());
+    });
+  }
+
+  @SubscribeMessage('hand:set')
+  hand(@ConnectedSocket() socket: RoomSocket, @MessageBody() input: unknown) {
+    return this.run(socket, false, async ({ room, member }) => {
+      const raised = object(input).raised;
+      if (typeof raised !== 'boolean') throw malformed();
+      const updated = await this.rooms.updateParticipant(room.id, member.id, { handRaised: raised });
+      this.applyFlags(room.code, member.id, updated);
+      this.broadcastParticipants(room.code);
+    });
+  }
+
+  @SubscribeMessage('media:request-enable')
+  requestEnable(@ConnectedSocket() socket: RoomSocket, @MessageBody() input: unknown) {
+    return this.run(socket, false, async ({ room, member }) => {
+      const source = mediaSource(object(input));
+      const [locked, requested] = mediaFields(source);
+      if (!member[locked] || member[requested]) return;
+      const updated = await this.rooms.updateParticipant(room.id, member.id, { [requested]: true });
+      this.applyFlags(room.code, member.id, updated);
+      this.broadcastParticipants(room.code);
+    });
+  }
+
+  @SubscribeMessage('moderation:grant-media')
+  grantMedia(@ConnectedSocket() socket: RoomSocket, @MessageBody() input: unknown) {
+    return this.run(socket, true, async ({ room }) => {
+      const value = object(input);
+      const source = mediaSource(value);
+      const id = targetId(value);
+      if (typeof value.allow !== 'boolean') throw malformed();
+      const target = await this.rooms.findTarget(room.id, id);
+      const [, requested] = mediaFields(source);
+      if (!target[requested] || !this.memberSockets(room.code, id).length) {
+        throw apiError(409, 'MEDIA_REQUEST_NOT_FOUND', 'The participant has no pending request for this media source.');
+      }
+      if (value.allow) {
+        await this.changeMediaLock(room, id, source, false);
+      } else {
+        const updated = await this.rooms.updateParticipant(room.id, id, { [requested]: false });
+        this.applyFlags(room.code, id, updated);
+        this.broadcastParticipants(room.code);
+      }
     });
   }
 
@@ -159,11 +216,10 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
   mute(@ConnectedSocket() socket: RoomSocket, @MessageBody() input: unknown) {
     return this.run(socket, true, async ({ room }) => {
       const params = object(input);
-      if (params.source !== 'mic' && params.source !== 'camera') throw malformed();
+      const source = mediaSource(params);
       const id = targetId(params);
       await this.rooms.findTarget(room.id, id);
-      await this.muteParticipant(room.code, id, params.source);
-      this.broadcastParticipants(room.code);
+      await this.changeMediaLock(room, id, source, true);
     });
   }
 
@@ -174,8 +230,7 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
       const mediaParticipants = await this.livekit.otherParticipants(room.code, hosts);
       const ids = new Set(this.participants(room.code).filter(item => !item.isHost).map(({ id }) => id));
       for (const id of mediaParticipants) ids.add(id);
-      const results = await Promise.allSettled([...ids].map(id => this.muteParticipant(room.code, id, 'mic')));
-      this.broadcastParticipants(room.code);
+      const results = await Promise.allSettled([...ids].map(id => this.changeMediaLock(room, id, 'mic', true)));
       const failure = results.find(result => result.status === 'rejected');
       if (failure) throw failure.reason;
     });
@@ -183,9 +238,12 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
 
   @SubscribeMessage('moderation:request-unmute')
   requestUnmute(@ConnectedSocket() socket: RoomSocket, @MessageBody() input: unknown) {
-    return this.run(socket, true, ({ room }) => {
-      const targets = this.memberSockets(room.code, targetId(object(input)));
+    return this.run(socket, true, async ({ room }) => {
+      const id = targetId(object(input));
+      const targets = this.memberSockets(room.code, id);
       if (!targets.length) throw targetMissing();
+      const target = await this.rooms.findTarget(room.id, id);
+      if (target.micLocked) await this.changeMediaLock(room, id, 'mic', false);
       for (const target of targets) target.emit('room:unmute-request', {});
     });
   }
@@ -222,7 +280,7 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
   private async run(socket: RoomSocket, hostOnly: boolean, action: Action) {
     try {
       const credentials = socket.data.credentials;
-      if (!credentials) throw new ForbiddenException('Підключіться до кімнати.');
+      if (!credentials) throw notConnected();
       const rate = socket.data.rate;
       const now = Date.now();
       if (!rate || rate.until <= now) socket.data.rate = { until: now + 10000, count: 0 };
@@ -235,7 +293,7 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
           this.requireSocketInRoom(socket, credentials.code);
           const actor = await this.access.authorize(credentials);
           this.requireSocketInRoom(socket, credentials.code);
-          if (hostOnly && !actor.isHost) throw new ForbiddenException('Ця дія доступна тільки організатору.');
+          if (hostOnly && !actor.isHost) throw apiError(403, 'HOST_REQUIRED', 'Only the organizer can perform this action.');
           await action(actor);
         });
       } finally {
@@ -244,7 +302,7 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
       return { ok: true };
     } catch (error) {
       if (!(error instanceof HttpException)) this.audit.write('signal.connection_failed');
-      return { ok: false, message: errorMessage(error) };
+      return { ok: false, ...errorDetails(error) };
     }
   }
 
@@ -253,16 +311,44 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
   }
 
   private requireSocketInRoom(socket: RoomSocket, code: string) {
-    if (!this.isInRoom(socket, code)) throw new ForbiddenException('Підключіться до кімнати.');
+    if (!this.isInRoom(socket, code)) throw notConnected();
   }
 
-  private async muteParticipant(code: string, id: string, source: MediaSource) {
-    await this.livekit.mute(code, id, source);
-    for (const socket of this.memberSockets(code, id)) {
-      socket.data.participant![source] = false;
-      socket.emit('room:muted', { source });
+  private async changeMediaLock(room: AdmittedMember['room'], id: string, source: MediaSource, value: boolean) {
+    const [locked, requested] = mediaFields(source);
+    const updated = await this.rooms.updateParticipant(room.id, id, { [locked]: value, [requested]: false });
+    this.applyFlags(room.code, id, updated);
+    this.events.emit('mediaPermissions', room.code, id, false);
+    try {
+      const live = await this.livekit.updateMediaPermissions(room.code, updated);
+      if (!live) this.events.emit('mediaPermissions', room.code, id, true);
+      if (value) await this.livekit.mute(room.code, id, source);
+    } catch (error) {
+      this.events.emit('mediaPermissions', room.code, id, true);
+      await this.livekit.kick(room.code, id).catch(() => {});
+      throw error;
+    } finally {
+      if (value) {
+        for (const socket of this.memberSockets(room.code, id)) socket.emit('room:muted', { source });
+        this.audit.write('room.muted');
+      }
+      this.broadcastParticipants(room.code);
     }
-    this.audit.write('room.muted');
+  }
+
+  private applyFlags(code: string, id: string, flags: ParticipantFlags) {
+    const { handRaised, micLocked, cameraLocked, micRequested, cameraRequested } = flags;
+    for (const socket of this.memberSockets(code, id)) {
+      const p = socket.data.participant!;
+      Object.assign(p, {
+        handRaised, micLocked, cameraLocked, micRequested, cameraRequested,
+        mic: p.mic && !micLocked, camera: p.camera && !cameraLocked,
+      });
+    }
+  }
+
+  private checkExpiration(code: string) {
+    if (!this.access.hasPresence(code)) void this.rooms.expireIfEmpty(code).catch(() => this.audit.write('room.cleanup_failed'));
   }
 
   private memberSockets(code: string, memberId: string) {
@@ -320,5 +406,15 @@ function targetId(input: Record<string, unknown>) {
   return input.id;
 }
 
-function malformed() { return new BadRequestException('Некоректні дані події кімнати.'); }
-function targetMissing() { return new NotFoundException('Учасника не знайдено.'); }
+function mediaSource(input: Record<string, unknown>): MediaSource {
+  if (input.source !== 'mic' && input.source !== 'camera') throw malformed();
+  return input.source;
+}
+
+function mediaFields(source: MediaSource) {
+  return source === 'mic' ? ['micLocked', 'micRequested'] as const : ['cameraLocked', 'cameraRequested'] as const;
+}
+
+function malformed() { return apiError(400, 'VALIDATION_FAILED', 'The room event payload is invalid.'); }
+function targetMissing() { return apiError(404, 'PARTICIPANT_NOT_FOUND', 'The participant was not found.'); }
+function notConnected() { return apiError(403, 'SIGNAL_UNAVAILABLE', 'Connect to the room before sending an event.'); }

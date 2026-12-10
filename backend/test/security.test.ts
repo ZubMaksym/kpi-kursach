@@ -6,9 +6,9 @@ import { normalizeAvatar } from '../src/user/user.controller';
 
 test('Валідація парольної фрази враховує байти bcrypt', () => {
   assert.doesNotThrow(() => checkPassword('Пароль123!'));
-  assert.throws(() => checkPassword('абвгдежз'), /Пароль/);
-  assert.throws(() => checkPassword('verylong1' + 'ї'.repeat(32)), /72 байтів/);
-  assert.throws(() => checkPassword('Password1\0'), /Пароль/);
+  assert.throws(() => checkPassword('абвгдежз'), /at least eight characters/);
+  assert.throws(() => checkPassword('verylong1' + 'ї'.repeat(32)), /72 UTF-8 bytes/);
+  assert.throws(() => checkPassword('Password1\0'), /at least eight characters/);
 });
 
 test('Аватар декодується, обмежується за розміром і нормалізується у WebP без метаданих', async () => {
@@ -23,6 +23,6 @@ test('Аватар декодується, обмежується за розм�
   assert.equal(meta.exif, undefined);
 
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
-  await assert.rejects(normalizeAvatar(svg), /справжнім зображенням/);
-  await assert.rejects(normalizeAvatar(valid.subarray(0, 40)), /справжнім зображенням/);
+  await assert.rejects(normalizeAvatar(svg), /valid PNG, JPEG, or WebP/);
+  await assert.rejects(normalizeAvatar(valid.subarray(0, 40)), /valid PNG, JPEG, or WebP/);
 });

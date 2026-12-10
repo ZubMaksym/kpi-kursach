@@ -1,6 +1,8 @@
 import Link from 'next/link';
 import { AlertCircle, CheckCircle2, LoaderCircle, Video } from 'lucide-react';
 
+export { Avatar } from './avatar';
+
 export function SkipLink() {
   return <a href="#main" tabIndex={0} className="skip-link">До основного вмісту</a>;
 }
@@ -22,12 +24,4 @@ export function Notice({ children, success }: { children: React.ReactNode; succe
 
 export function Loading({ label = 'Завантаження…' }: { label?: string }) {
   return <div className="loading" role="status"><LoaderCircle aria-hidden="true" size={22} className="spin" />{label}</div>;
-}
-
-export function Avatar({ name, url, size = 'small' }: { name: string; url?: string | null; size?: 'small' | 'large' | 'tile' }) {
-  const initials = name.trim().split(/\s+/u).slice(0, 2).map(part => [...part][0]).join('').toLocaleUpperCase('uk') || '?';
-  return <span className={`avatar avatar-${size}`} aria-hidden="true">{url
-    // Uploaded avatars use an authenticated same-origin route.
-    // eslint-disable-next-line @next/next/no-img-element
-    ? <img src={url} alt="" /> : initials}</span>;
 }

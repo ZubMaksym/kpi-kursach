@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { apiError } from '../common/http-errors';
+import { Injectable } from '@nestjs/common';
 import { uuidPattern } from '../common/input';
 import { PrismaService } from '../common/prisma';
 import { TransportEvents } from '../common/transport-events';
@@ -30,12 +31,12 @@ export class ChatService {
   }
 
   async send(actor: AdmittedMember, text: string) {
-    if (text.includes('\0')) throw new BadRequestException('Повідомлення містить недопустимий символ.');
+    if (text.includes('\0')) throw apiError(400, 'INVALID_MESSAGE', 'The message contains an invalid character.');
     return this.save(actor, { body: text });
   }
 
   async upload(actor: AdmittedMember, file?: Express.Multer.File) {
-    if (!file?.size) throw new BadRequestException('Виберіть непорожній файл.');
+    if (!file?.size) throw apiError(400, 'FILE_REQUIRED', 'Select a non-empty file.');
     const name = safeFilename(file.originalname);
     return this.save(actor, { fileName: name, fileSize: file.size, fileBytes: new Uint8Array(file.buffer) });
   }
@@ -85,4 +86,4 @@ function attachment(name: string) {
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 
-function missingFile() { return new NotFoundException('Файл у цій кімнаті не знайдено.'); }
+function missingFile() { return apiError(404, 'FILE_NOT_FOUND', 'The file was not found in this room.'); }

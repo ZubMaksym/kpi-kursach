@@ -1,4 +1,5 @@
-import { ApiError, sessionChangedMessage, verifySession } from './api';
+import { ApiError, verifySession } from './api';
+import { UiError } from './errors';
 import { observeSessionChange } from './session-events';
 
 export type LocalRecording = {
@@ -77,7 +78,7 @@ async function withSessionSignal<Result>(operation: (signal: AbortSignal) => Pro
   const cancel = () => request.abort(parent?.reason);
   parent?.addEventListener('abort', cancel, { once: true });
   if (parent?.aborted) cancel();
-  const unsubscribe = observeSessionChange(() => request.abort(new ApiError(409, sessionChangedMessage)));
+  const unsubscribe = observeSessionChange(() => request.abort(new ApiError(409, 'The current account changed.', 'ACCOUNT_CHANGED')));
   try {
     request.signal.throwIfAborted();
     return await operation(request.signal);
@@ -154,7 +155,7 @@ async function recoverDrafts(owner: string, signal: AbortSignal) {
 }
 
 function recordingMissing() {
-  return new Error('Цей запис недоступний у вашому профілі.');
+  return new UiError('RECORDING_NOT_FOUND', 'The recording does not belong to the current user.');
 }
 
 export async function deleteRecording(id: string, owner: string, signal?: AbortSignal) {
