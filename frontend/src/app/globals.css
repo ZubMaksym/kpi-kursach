@@ -45,6 +45,7 @@ svg { flex: 0 0 auto; vertical-align: middle; }
 code, time { font-family: var(--mono); font-weight: 400; font-variant-numeric: tabular-nums; }
 .muted, .hint { color: var(--muted); }
 .hint { font-size: .85rem; font-weight: 400; line-height: 1.45; }
+.field-error { color: var(--red); font-size: .87rem; font-weight: 450; line-height: 1.45; }
 .subtitle { margin-top: .65rem; color: var(--muted); }
 .wrap { width: min(var(--reading-width), 100% - 2 * var(--page-gutter)); margin-inline: auto; min-inline-size: 0; }
 .skip-link { position: fixed; inset-block-start: 10px; inset-inline-start: 10px; z-index: 10; padding: 13px; color: var(--ink); background: white; translate: 0 -150%; }
@@ -197,7 +198,7 @@ code, time { font-family: var(--mono); font-weight: 400; font-variant-numeric: t
 .stat { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; justify-content: start; gap: .8rem; padding: clamp(12px, 2.1vw, 25px); }
 .stat:first-child { padding-inline-start: 0; }
 .stat + .stat { border-inline-start: 1px solid var(--line); }
-.stat dd { grid-column: 1; grid-row: 1; color: var(--blue-hover); font-family: var(--mono); font-size: clamp(1.45rem, 3vw, 2.42rem); line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: -.06em; }
+.stat dd { grid-column: 1; grid-row: 1; min-width: 0; color: var(--blue-hover); font-family: var(--mono); font-size: clamp(1.45rem, 3vw, 2.42rem); line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: -.06em; overflow-wrap: anywhere; }
 .stat dt { grid-column: 2; color: var(--muted); font-size: .89rem; font-weight: 520; }
 .section-card { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; align-content: start; }
 .section-head { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
@@ -237,6 +238,7 @@ code, time { font-family: var(--mono); font-weight: 400; font-variant-numeric: t
 .profile-details > div { min-width: 0; display: grid; gap: .22rem; overflow-wrap: anywhere; }
 .profile-layout .profile-details { margin-block-start: 1.5rem; }
 .profile-danger { padding-block-start: 1rem; border-block-start: 1px solid var(--line); }
+.profile-integration { padding-block-start: 1rem; border-block-start: 1px solid var(--line); overflow-wrap: anywhere; }
 .info-list { list-style: none; display: grid; margin: 0; padding: 0; }
 .info-list li { display: flex; align-items: baseline; justify-content: space-between; gap: .6rem; border-bottom: 1px solid var(--line); padding: .68rem 0; }
 .info-list li > :last-child { text-align: right; overflow-wrap: anywhere; }

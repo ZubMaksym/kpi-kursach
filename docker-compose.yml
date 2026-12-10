@@ -34,6 +34,18 @@ services:
       MP_DISABLE_VERSION_CHECK: "true"
     networks: [smtp]
 
+  auth-cache:
+    <<: *service
+    image: redis:7.4-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    tmpfs: [/data]
+    networks: [auth]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   livekit:
     <<: *service
     image: livekit/livekit-server:v1.13.11
@@ -46,8 +58,8 @@ services:
         rtc:
           node_ip: ${RTC_IP:-127.0.0.1}
           use_external_ip: false
-          tcp_port: 7881
-          udp_port: 7882
+          tcp_port: ${RTC_TCP_PORT:-7881}
+          udp_port: ${RTC_UDP_PORT:-7882}
         room:
           max_participants: 15
           empty_timeout: 300
@@ -64,6 +76,8 @@ services:
         condition: service_started
       mailpit:
         condition: service_started
+      auth-cache:
+        condition: service_started
     environment:
       NODE_ENV: production
       PORT: "3001"
@@ -71,6 +85,7 @@ services:
       APP_URL: https://${PUBLIC_HOST:-localhost:8443}
       DATABASE_URL: postgresql://conference:${POSTGRES_PASSWORD}@db:5432/conference
       JWT_SECRET: ${JWT_SECRET:?Run node scripts/init.mjs}
+      AUTH_REDIS_URL: redis://auth-cache:6379
       LIVEKIT_URL: http://livekit:7880
       LIVEKIT_PUBLIC_URL: wss://${PUBLIC_HOST:-localhost:8443}/livekit
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
@@ -87,10 +102,14 @@ services:
       GOOGLE_CALENDAR_CLIENT_SECRET: ${GOOGLE_CALENDAR_CLIENT_SECRET:-}
       GOOGLE_CALENDAR_REFRESH_TOKEN: ${GOOGLE_CALENDAR_REFRESH_TOKEN:-}
       GOOGLE_CALENDAR_ACCESS_TOKEN: ${GOOGLE_CALENDAR_ACCESS_TOKEN:-}
+      GOOGLE_CALENDAR_OAUTH_CLIENT_ID: ${GOOGLE_CALENDAR_OAUTH_CLIENT_ID:-}
+      GOOGLE_CALENDAR_OAUTH_CLIENT_SECRET: ${GOOGLE_CALENDAR_OAUTH_CLIENT_SECRET:-}
+      GOOGLE_CALENDAR_OAUTH_REDIRECT_URI: ${GOOGLE_CALENDAR_OAUTH_REDIRECT_URI:-}
+      GOOGLE_CALENDAR_TOKEN_KEY: ${GOOGLE_CALENDAR_TOKEN_KEY:-}
       LOG_DIR: /app/logs
     volumes:
       - logs:/app/logs
-    networks: [api, storage, media, smtp]
+    networks: [api, storage, media, smtp, auth]
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       start_period: 20s
@@ -113,6 +132,11 @@ services:
   gateway:
     <<: *service
     build: ./infra/gateway
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?Run node scripts/init.mjs}
+      APP_URL: https://${PUBLIC_HOST:-localhost:8443}
+      RTC_TCP_PORT: ${RTC_TCP_PORT:-7881}
+      RTC_UDP_PORT: ${RTC_UDP_PORT:-7882}
     depends_on:
       backend:
         condition: service_healthy
@@ -120,8 +144,8 @@ services:
         condition: service_healthy
     ports:
       - "${BIND_IP:-127.0.0.1}:${HTTPS_PORT:-8443}:443"
-      - "${BIND_IP:-127.0.0.1}:7881:7881/tcp"
-      - "${BIND_IP:-127.0.0.1}:7882:7882/udp"
+      - "${BIND_IP:-127.0.0.1}:${RTC_TCP_PORT:-7881}:${RTC_TCP_PORT:-7881}/tcp"
+      - "${BIND_IP:-127.0.0.1}:${RTC_UDP_PORT:-7882}:${RTC_UDP_PORT:-7882}/udp"
     volumes:
       - tls:/etc/nginx/tls
     networks: [web, api, media]
@@ -133,6 +157,8 @@ services:
       start_period: 10s
 
 networks:
+  auth:
+    internal: true
   storage:
     internal: true
   media: {}

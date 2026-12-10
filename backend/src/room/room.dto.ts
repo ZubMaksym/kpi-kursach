@@ -1,5 +1,6 @@
-import { IsBoolean, IsISO8601, IsString, Length, Matches, MaxLength, ValidateIf } from 'class-validator';
+import { IsBoolean, IsIn, IsISO8601, IsString, Length, Matches, MaxLength, ValidateIf } from 'class-validator';
 import { EmailInput, Trim } from '../common/input';
+import type { RoomKind } from '../generated/prisma/client';
 
 export class CreateRoomInput {
   @Trim()
@@ -7,6 +8,10 @@ export class CreateRoomInput {
   @Length(1, 120)
   @Matches(/^[^\x00-\x1f\x7f]+$/)
   title!: string;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsIn(['meeting', 'interview'])
+  kind?: RoomKind;
 
   @ValidateIf((_, value) => value !== undefined)
   @IsISO8601({ strict: true, strictSeparator: true })

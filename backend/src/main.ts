@@ -55,7 +55,7 @@ async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: false, abortOnError: false });
   configureApp(app);
   app.enableShutdownHooks();
-  await app.listen(app.get(Settings).port, '0.0.0.0');
+  await app.listen(app.get(Settings).port, '::');
   console.log('Backend is ready to accept requests.');
 }
 

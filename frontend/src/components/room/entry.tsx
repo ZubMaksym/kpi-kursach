@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { ArrowRight, Camera, CameraOff, Mic, MicOff, Settings2, Video } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, errorMessage, isSessionConflict, verifySession, type Admission, type RoomInfo, type User } from '@/lib/api';
-import { displayDate, roomPath } from '@/lib/presentation';
+import { displayDate, meetingRoleName, roomPath } from '@/lib/presentation';
 import { observeSessionChange, observeSessionRecheck } from '@/lib/session-events';
 import { GuestShell } from '@/components/auth';
 import { PasswordField } from '@/components/forms';
@@ -210,7 +210,7 @@ function PreRoom({ access, checking, identityChanged, onEnter, refresh, onConfli
         {identityChanged && <Notice success>Дані для входу змінилися. Перевірте ім’я перед приєднанням.</Notice>}
         {user && <div className="profile-details">
           <Avatar name={user.name} url={user.avatarUrl} />
-          <div><strong>{user.name}</strong><span className="muted">{room.isHost ? 'Організатор' : 'Учасник'}</span></div>
+          <div><strong>{user.name}</strong><span className="muted">{meetingRoleName(room)}</span></div>
         </div>}
         {!user && <label className="field">Ваше ім’я
           <input className="input" name="name" maxLength={60} autoComplete="name" required disabled={entering} value={name}

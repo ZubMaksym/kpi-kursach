@@ -27,6 +27,7 @@ export type Commands = {
   'chat:send': { text: string };
   'moderation:mute': { id: string; source: MediaSource };
   'moderation:grant-media': { id: string; source: MediaSource; allow: boolean };
+  'moderation:set-moderator': { targetId: string; enabled: boolean };
   'moderation:mute-all': Record<string, never>;
   'moderation:request-unmute': { id: string };
   'moderation:kick': { id: string };

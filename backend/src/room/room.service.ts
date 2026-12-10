@@ -11,12 +11,13 @@ import { prismaError, PrismaService } from '../common/prisma';
 import { Settings } from '../common/settings';
 import { TransportEvents } from '../common/transport-events';
 import type { Room, RoomCleanup } from '../generated/prisma/client';
+import { AttendanceService } from './attendance.service';
 import { calendarEventEnd, calendarInvitation, defaultMeetingDurationMs } from './calendar-invitation';
 import { CalendarService, type CalendarStatus } from './calendar.service';
 import { LiveKitService } from './livekit.service';
 import {
-  type AdmittedMember, bannedMember, banKey, endedRoom, invalidRoomToken, participantState, requireHost, RoomAccess,
-  scheduledEnd,
+  type AdmittedMember, bannedMember, banKey, endedRoom, invalidRoomToken, participantState, requireHost,
+  requireModerator, RoomAccess, scheduledEnd,
 } from './room-access';
 import type { CreateRoomInput, InviteInput, JoinInput } from './room.dto';
 
@@ -34,6 +35,7 @@ export class RoomService implements OnModuleInit, OnModuleDestroy {
     private readonly mail: Mail,
     private readonly audit: Audit,
     private readonly events: TransportEvents,
+    private readonly attendance: AttendanceService,
   ) {}
 
   onModuleInit() {
@@ -47,15 +49,37 @@ export class RoomService implements OnModuleInit, OnModuleDestroy {
   }
 
   async list(userId: string) {
+    const account = await this.db.user.findUnique({
+      where: { id: userId }, select: { email: true, emailVerifiedAt: true },
+    });
+    const email = account?.emailVerifiedAt ? account.email.trim().toLowerCase() : null;
     const rooms = await this.db.room.findMany({
-      where: { ownerId: userId },
+      where: {
+        OR: [
+          { ownerId: userId },
+          { moderators: { some: { userId } } },
+          ...(email ? [{ invitations: { some: { email } } }] : []),
+        ],
+      },
+      include: { moderators: { where: { userId }, select: { userId: true } } },
       orderBy: [{ createdAt: 'desc' }, { code: 'asc' }],
     });
-    return rooms.map(room => this.describe(room, userId));
+    return rooms.map(room => this.describe(room, userId, room.moderators.length > 0));
+  }
+
+  async stats(userId: string) {
+    const [attendedSeconds, hostedInterviews] = await Promise.all([
+      this.attendance.attendedSeconds(userId),
+      this.db.room.count({
+        where: { ownerId: userId, kind: 'interview', endedAt: { not: null }, conductedAt: { not: null } },
+      }),
+    ]);
+    return { attendedSeconds, hostedInterviews };
   }
 
   async get(code: string, userId?: string) {
-    return this.describe(await this.access.locate(code), userId);
+    const room = await this.access.locate(code);
+    return this.describe(room, userId, await this.access.isModerator(room.id, userId));
   }
 
   async create(userId: string, input: CreateRoomInput) {
@@ -73,19 +97,23 @@ export class RoomService implements OnModuleInit, OnModuleDestroy {
     const id = randomUUID();
     const code = randomBytes(8).toString('hex');
     return this.access.exclusive(code, async () => {
-      const calendarDate = this.calendar.enabled ? scheduledAt : null;
+      const target = scheduledAt ? await this.calendar.targetFor(userId) : undefined;
+      const calendarDate = target ? scheduledAt : null;
       let calendarStatus: CalendarStatus = calendarDate ? 'failed' : 'disabled';
       const [stored, event] = await Promise.allSettled([
         this.db.room.create({
-          data: { id, code, ownerId: userId, title: input.title, scheduledAt, endsAt, allowGuests: input.allowGuests, passwordHash, calendarStatus },
+          data: {
+            id, code, ownerId: userId, title: input.title, kind: input.kind, scheduledAt, endsAt, allowGuests: input.allowGuests, passwordHash,
+            calendarStatus, calendarId: target?.calendarId, calendarPersonal: target?.calendarPersonal,
+          },
         }),
         calendarDate
-          ? this.calendar.insert({ id, title: input.title }, calendarDate, this.inviteUrl(code), endsAt ?? undefined)
+          ? this.calendar.insert({ id, title: input.title }, calendarDate, this.inviteUrl(code), endsAt ?? undefined, target)
           : null,
       ]);
       if (stored.status === 'rejected') {
         // A timed-out insert might still have reached Google, so compensate by the known event ID.
-        if (calendarDate && !await this.calendar.remove(id)) this.audit.write('room.calendar_compensation_failed');
+        if (calendarDate && !await this.calendar.remove(id, target)) this.audit.write('room.calendar_compensation_failed');
         throw stored.reason;
       }
       const room = stored.value;
@@ -98,7 +126,7 @@ export class RoomService implements OnModuleInit, OnModuleDestroy {
             calendarStatus = 'synced';
           } catch (error) {
             this.audit.write('room.calendar_failed');
-            if (prismaError(error, 'P2025') && !await this.calendar.remove(id)) {
+            if (prismaError(error, 'P2025') && !await this.calendar.remove(id, target)) {
               this.audit.write('room.calendar_compensation_failed');
             }
           }
@@ -128,21 +156,29 @@ export class RoomService implements OnModuleInit, OnModuleDestroy {
     const { inviteUrl } = this.describe(room, userId);
     const text = `Зустріч: ${room.title}${date}\nПосилання: ${inviteUrl}${passwordLine}`;
     const subject = 'Запрошення на відеозустріч';
+    const email = input.email.trim().toLowerCase();
     try {
       if (room.scheduledAt && end) {
         const { googleUrl, attachment } = calendarInvitation(room, room.scheduledAt, inviteUrl, end);
         const instructions = 'Для інших календарів відкрийте вкладений файл videoconf.ics.';
-        await this.mail.send(input.email, subject, `${text}\n\nДодати в Google Calendar: ${googleUrl}\n${instructions}`, {
+        await this.mail.send(email, subject, `${text}\n\nДодати в Google Calendar: ${googleUrl}\n${instructions}`, {
           html: `<p>Зустріч: ${emailHtml(room.title)}${emailHtml(date + passwordLine).replace(/\n/g, '<br>')}</p>` +
             `<p><a href="${emailHtml(inviteUrl)}">Приєднатися до зустрічі</a></p>` +
             `<p><a href="${emailHtml(googleUrl)}">Додати в Google Calendar</a><br>${instructions}</p>`,
           attachments: [attachment],
         });
       } else {
-        await this.mail.send(input.email, subject, text);
+        await this.mail.send(email, subject, text);
       }
+      const sentAt = new Date();
+      await this.db.roomInvitation.upsert({
+        where: { roomId_email: { roomId: room.id, email } },
+        create: { roomId: room.id, email, sentAt },
+        update: { sentAt },
+      });
     } catch (error) {
       this.audit.write('room.invite_failed');
+      if (prismaError(error, 'P2003')) throw endedRoom();
       throw error;
     }
   }
@@ -175,9 +211,10 @@ export class RoomService implements OnModuleInit, OnModuleDestroy {
         update: { displayName },
         include: { user: { select: { avatarVersion: true } } },
       });
+      const isModerator = !isHost && await this.access.isModerator(room.id, member.userId);
       return {
-        room: this.describe(room, account?.user.id),
-        participant: participantState(code, member, isHost),
+        room: this.describe(room, account?.user.id, isModerator),
+        participant: participantState(code, member, isHost, isModerator),
         roomToken: this.access.issue({ code, memberId: member.id, sessionId: member.sessionId }),
         livekitToken: await this.livekit.issue(code, member),
         livekitUrl: this.settings.livekitPublicUrl.toString().replace(/\/$/, ''),
@@ -211,8 +248,15 @@ export class RoomService implements OnModuleInit, OnModuleDestroy {
         await transaction.room.delete({ where: { id: room.id } });
         const calendarPending = room.calendarStatus !== 'disabled' || !!room.calendarEventId;
         return transaction.roomCleanup.upsert({
-          where: { code }, create: { code, roomId: room.id, calendarPending, mediaPending: true },
-          update: { calendarPending, mediaPending: true, retryAt: new Date() },
+          where: { code },
+          create: {
+            code, roomId: room.id, calendarPending, mediaPending: true,
+            calendarId: room.calendarId, calendarPersonal: room.calendarPersonal, calendarOwnerId: userId,
+          },
+          update: {
+            calendarPending, mediaPending: true, retryAt: new Date(),
+            calendarId: room.calendarId, calendarPersonal: room.calendarPersonal, calendarOwnerId: userId,
+          },
         });
       });
       this.events.emit('revoked', { code });
@@ -284,7 +328,7 @@ export class RoomService implements OnModuleInit, OnModuleDestroy {
     const { code, roomId } = cleanup;
     const [media, calendar] = await Promise.allSettled([
       cleanup.mediaPending ? this.livekit.end(code) : undefined,
-      cleanup.calendarPending ? this.calendar.remove(roomId) : true,
+      cleanup.calendarPending ? this.calendar.removeStored(roomId, cleanup.calendarOwnerId, cleanup, this.inviteUrl(code)) : true,
     ]);
     const mediaPending = media.status === 'rejected';
     const calendarPending = calendar.status !== 'fulfilled' || !calendar.value;
@@ -299,10 +343,12 @@ export class RoomService implements OnModuleInit, OnModuleDestroy {
   }
 
   async kick(actor: AdmittedMember, targetId: string) {
-    requireHost(actor.room, actor.member.userId);
     const room = actor.room;
-    const target = await this.findTarget(room.id, targetId);
+    const target = await this.findModerationTarget(actor, targetId);
     if (target.userId === room.ownerId) throw apiError(403, 'CANNOT_REMOVE_HOST', 'The organizer cannot be removed from the room.');
+    if (actor.isHost && await this.access.isModerator(room.id, target.userId)) {
+      throw apiError(403, 'PROTECTED_PARTICIPANT', 'Revoke the moderator role before removing this participant.');
+    }
 
     const targets = target.userId ? await this.db.roomMember.findMany({
       where: { userId: target.userId, roomId: room.id }, select: { id: true },
@@ -323,6 +369,46 @@ export class RoomService implements OnModuleInit, OnModuleDestroy {
     return member;
   }
 
+  async findModerationTarget(actor: AdmittedMember, id: string) {
+    requireModerator(actor);
+    const target = await this.findTarget(actor.room.id, id);
+    if (!actor.isHost && (target.userId === actor.room.ownerId
+      || await this.access.isModerator(actor.room.id, target.userId))) {
+      throw apiError(403, 'PROTECTED_PARTICIPANT', 'A moderator cannot take action against the organizer or another moderator.');
+    }
+    return target;
+  }
+
+  async setModerator(actor: AdmittedMember, id: string, enabled: boolean) {
+    requireHost(actor.room, actor.member.userId);
+    const roomId = actor.room.id;
+    const target = await this.findTarget(roomId, id);
+    const { userId } = target;
+    if (!userId || userId === actor.room.ownerId) {
+      throw apiError(403, 'INVALID_MODERATOR_TARGET', 'Only a registered participant can be appointed as a moderator.');
+    }
+    if (enabled) {
+      if (await this.access.isBanned(roomId, banKey(target))) throw bannedMember();
+      await this.db.roomModerator.upsert({
+        where: { roomId_userId: { roomId, userId } },
+        create: { roomId, userId },
+        update: {},
+      });
+      this.audit.write('room.moderator_granted');
+    } else {
+      await this.db.roomModerator.deleteMany({ where: { roomId, userId } });
+      this.audit.write('room.moderator_removed');
+    }
+    return userId;
+  }
+
+  async markInterviewConducted(roomId: string) {
+    await this.db.room.updateMany({
+      where: { id: roomId, kind: 'interview', conductedAt: null, endedAt: null },
+      data: { conductedAt: new Date() },
+    });
+  }
+
   async updateParticipant(roomId: string, id: string, data: Partial<{
     handRaised: boolean; micLocked: boolean; cameraLocked: boolean; micRequested: boolean; cameraRequested: boolean;
   }>) {
@@ -334,11 +420,22 @@ export class RoomService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async hostIdentities(room: Room) {
-    const hosts = await this.db.roomMember.findMany({
-      where: { roomId: room.id, userId: room.ownerId }, select: { id: true },
+  async massMuteTargets(actor: AdmittedMember, ids: string[]) {
+    requireModerator(actor);
+    const { room } = actor;
+    const protectedUsers = [room.ownerId];
+    if (!actor.isHost) {
+      const moderators = await this.db.roomModerator.findMany({ where: { roomId: room.id }, select: { userId: true } });
+      protectedUsers.push(...moderators.map(({ userId }) => userId));
+    }
+    return this.db.roomMember.findMany({
+      where: {
+        roomId: room.id,
+        id: { in: ids.filter(id => uuidPattern.test(id)) },
+        OR: [{ userId: null }, { userId: { notIn: protectedUsers } }],
+      },
+      select: { id: true },
     });
-    return new Set(hosts.map(({ id }) => id));
   }
 
   async end(actor: AdmittedMember) {
@@ -355,16 +452,18 @@ export class RoomService implements OnModuleInit, OnModuleDestroy {
     await this.db.room.update({ where: { id: actor.room.id }, data: { locked } });
   }
 
-  private describe(room: Room, userId?: string) {
+  private describe(room: Room, userId?: string, isModerator = false) {
     return {
       code: room.code,
       title: room.title,
+      kind: room.kind,
       startsAt: room.scheduledAt?.toISOString() ?? null,
       endsAt: scheduledEnd(room)?.toISOString() ?? null,
       endedAt: room.endedAt?.toISOString() ?? null,
       allowGuests: room.allowGuests,
       hasPassword: !!room.passwordHash,
       isHost: room.ownerId === userId,
+      isModerator: room.ownerId !== userId && isModerator,
       locked: room.locked,
       inviteUrl: this.inviteUrl(room.code),
     };

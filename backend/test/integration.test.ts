@@ -22,16 +22,21 @@ type Ack = { ok: boolean; code?: string; message?: string };
 type Message = { text: string | null; senderName: string; file?: { id: string; name: string } };
 type State = {
   messages: Message[]; recording: boolean; locked: boolean;
-  participants: { id: string; handRaised: boolean; micLocked: boolean; cameraLocked: boolean; micRequested: boolean }[];
+  participants: {
+    id: string; handRaised: boolean; micLocked: boolean; cameraLocked: boolean; micRequested: boolean;
+    isHost: boolean; isModerator: boolean; isGuest: boolean;
+  }[];
 };
 
 test('PostgreSQL, HTTP, Socket.IO та проксі LiveKit', { skip: !databaseUrl, timeout: 45000 }, async t => {
   const mail: string[] = [];
+  const mailByRecipient = new Map<string, string[]>();
   const smtp = net(socket => {
     socket.setEncoding('utf8');
     socket.write('220 smtp.test ready\r\n');
     let pending = '';
     let body: string | null = null;
+    let recipient = '';
     socket.on('data', (chunk: string) => {
       pending += chunk;
       const lines = pending.split('\r\n');
@@ -42,14 +47,21 @@ test('PostgreSQL, HTTP, Socket.IO та проксі LiveKit', { skip: !databaseU
             const boundary = body.indexOf('\r\n\r\n');
             const headers = body.slice(0, boundary);
             const content = body.slice(boundary + 4);
-            mail.push(/content-transfer-encoding:\s*base64/i.test(headers)
+            const decoded = /content-transfer-encoding:\s*base64/i.test(headers)
               ? Buffer.from(content, 'base64').toString('utf8')
-              : content.replace(/=\r\n/g, '').replace(/=3D/g, '='));
+              : content.replace(/=\r\n/g, '').replace(/=3D/g, '=');
+            mail.push(decoded);
+            const mailbox = mailByRecipient.get(recipient) ?? [];
+            mailbox.push(decoded);
+            mailByRecipient.set(recipient, mailbox);
             body = null;
             socket.write('250 accepted\r\n');
           } else {
             body += line + '\r\n';
           }
+        } else if (/^RCPT TO:/i.test(line)) {
+          recipient = /^RCPT TO:<([^>]+)>/i.exec(line)?.[1] ?? '';
+          socket.write(recipient.startsWith('reject-') ? '550 recipient rejected\r\n' : '250 smtp.test\r\n');
         } else if (line === 'DATA') {
           body = '';
           socket.write('354 ready\r\n');
@@ -134,14 +146,20 @@ test('PostgreSQL, HTTP, Socket.IO та проксі LiveKit', { skip: !databaseU
   assert.equal((await owner('/api/auth/verify')).status, 204);
   const ownerProfile = await registration.json();
   assert.equal(ownerProfile.email, email);
-  assert.deepEqual(Object.keys(ownerProfile).sort(), ['avatarUrl', 'email', 'id', 'name']);
+  assert.deepEqual(Object.keys(ownerProfile).sort(), ['avatarUrl', 'email', 'emailVerified', 'id', 'name']);
   assert.equal((await owner('/api/rooms', { body: meeting, headers: { Origin: 'https://foreign.test' } })).status, 403);
+
+  assert.equal(ownerProfile.emailVerified, false);
+  const signupToken = await receivedToken(mail, 'verify-email');
+  assert.equal((await guest('/api/auth/verify-email', { body: { token: signupToken } })).status, 200);
+  assert.equal((await guest('/api/auth/verify-email', { body: { token: signupToken } })).status, 200);
+  assert.equal((await payload(await owner('/api/users/me'), 200)).emailVerified, true);
 
   const room = await payload(await owner('/api/rooms', { body: meeting }), 201);
   assert.equal(room.calendarStatus, 'disabled');
   assert.deepEqual(await payload(await owner('/api/rooms'), 200), [{
     code: room.code, title: room.title, startsAt: null, endsAt: null, endedAt: null, allowGuests: true,
-    hasPassword: true, isHost: true, locked: false, inviteUrl: room.inviteUrl,
+    hasPassword: true, isHost: true, isModerator: false, kind: 'meeting', locked: false, inviteUrl: room.inviteUrl,
   }]);
   const future = await payload(await owner('/api/rooms', {
     body: { ...meeting, startsAt: new Date(Date.now() + 3600000).toISOString() },
@@ -241,6 +259,192 @@ test('PostgreSQL, HTTP, Socket.IO та проксі LiveKit', { skip: !databaseU
   assert.deepEqual((await g.state).messages, []);
   assert.equal((await command(g.socket, 'moderation:end')).ok, false);
   assert.equal((await command(g.socket, 'moderation:recording', { recording: true })).ok, false);
+
+  await t.test('запрошення до реєстрації видно лише після підтвердження адреси та успішного приймання поштою', async () => {
+    const inviteeEmail = `invitee-${unique}@example.test`;
+    const failedEmail = `reject-${unique}@example.test`;
+    const database = app.get(PrismaService);
+    assert.equal((await owner(`${path}/invite`, { body: { email: failedEmail } })).status, 503);
+    assert.equal(await database.roomInvitation.count({ where: { email: failedEmail } }), 0);
+    assert.equal((await owner(`${path}/invite`, { body: { email: inviteeEmail.toUpperCase() } })).status, 201);
+    assert.equal(await database.roomInvitation.count({ where: { email: inviteeEmail } }), 1);
+
+    const invitee = requestClient(base);
+    await payload(await invitee('/api/auth/register', {
+      body: { name: 'Запрошений учасник', email: inviteeEmail, password: initialPassword },
+    }), 201);
+    const own = await payload(await invitee('/api/rooms', { body: meeting }), 201);
+    assert.deepEqual((await payload(await invitee('/api/rooms'), 200)).map((entry: { code: string }) => entry.code), [own.code]);
+    for (let attempt = 0; attempt < 40 && !mailByRecipient.has(inviteeEmail); attempt++) await wait(50);
+    const token = await receivedToken(mailByRecipient.get(inviteeEmail) ?? [], 'verify-email');
+    await payload(await invitee('/api/auth/verify-email', { body: { token } }), 200);
+    const listed = await payload(await invitee('/api/rooms'), 200);
+    assert.deepEqual(listed.map((entry: { code: string }) => entry.code).sort(), [room.code, own.code].sort());
+    const invited = listed.find((entry: { code: string }) => entry.code === room.code);
+    assert.equal(invited.isHost, false);
+    assert.equal(invited.isModerator, false);
+    assert.equal(invited.hasPassword, true);
+    for (const privateField of ['password', 'passwordHash', 'calendarEventId', 'ownerId', 'invitations']) {
+      assert.ok(!Object.hasOwn(invited, privateField));
+    }
+  });
+
+  await t.test('роль модератора синхронізується між сеансами й обмежує всі команди керування учасниками', async () => {
+    const interview = await payload(await owner('/api/rooms', {
+      body: { ...meeting, kind: 'interview', generatePassword: false },
+    }), 201);
+    const route = `/api/rooms/${interview.code}`;
+    assert.equal(interview.kind, 'interview');
+    assert.equal((await guest('/api/rooms/stats')).status, 401);
+    const organizer = connect((await payload(await owner(`${route}/join`, { body: {} }), 201)).roomToken);
+    const organizerState = await organizer.state;
+    const organizerId = organizerState.participants.find(entry => entry.isHost)!.id;
+
+    const firstEmail = `first-moderator-${unique}@example.test`;
+    const secondEmail = `second-moderator-${unique}@example.test`;
+    const first = requestClient(base);
+    const second = requestClient(base);
+    const firstUser = await payload(await first('/api/auth/register', {
+      body: { name: 'Перший модератор', email: firstEmail, password: initialPassword },
+    }), 201);
+    await payload(await second('/api/auth/register', {
+      body: { name: 'Другий модератор', email: secondEmail, password: initialPassword },
+    }), 201);
+    const firstAdmission = await payload(await first(`${route}/join`, { body: {} }), 201);
+    const secondAdmission = await payload(await second(`${route}/join`, { body: {} }), 201);
+    const guestAdmission = await payload(await guest(`${route}/join`, { body: { name: 'Гість' } }), 201);
+    const [a, b, visitor] = [firstAdmission, secondAdmission, guestAdmission].map(entry => connect(entry.roomToken));
+    const [registeredState, , visitorState] = await Promise.all([a.state, b.state, visitor.state]);
+    const [aId, bId, guestId] = [firstAdmission, secondAdmission, guestAdmission].map(entry => entry.participant.id);
+    const assign = (socket: Socket, targetId: string, enabled: boolean) =>
+      command(socket, 'moderation:set-moderator', { targetId, enabled });
+
+    assert.equal(guestAdmission.participant.isGuest, true);
+    assert.equal(firstAdmission.participant.isGuest, false);
+    assert.ok(!Object.hasOwn(firstAdmission.participant, 'isRegistered'));
+    assert.equal(visitorState.participants.find(entry => entry.id === guestId)?.isGuest, true);
+    assert.equal(registeredState.participants.find(entry => entry.id === aId)?.isGuest, false);
+    assert.deepEqual(await payload(await first('/api/rooms'), 200), []);
+    assert.equal((await assign(organizer.socket, guestId, true)).code, 'INVALID_MODERATOR_TARGET');
+    assert.equal((await assign(a.socket, bId, true)).code, 'HOST_REQUIRED');
+    assert.equal((await command(a.socket, 'moderation:mute-all')).code, 'MODERATOR_REQUIRED');
+    const change = socketEvent(a.socket, 'room:participants');
+    assert.deepEqual(await assign(organizer.socket, aId, true), { ok: true });
+    assert.equal((await change as State['participants']).find(entry => entry.id === aId)?.isModerator, true);
+    const delegated = await payload(await first('/api/rooms'), 200);
+    assert.equal(delegated.length, 1);
+    assert.equal(delegated[0].code, interview.code);
+    assert.equal(delegated[0].isModerator, true);
+    assert.equal(delegated[0].isHost, false);
+    assert.deepEqual(await assign(organizer.socket, bId, true), { ok: true });
+
+    const anotherTab = requestClient(base);
+    await payload(await anotherTab('/api/auth/login', { body: { email: firstEmail, password: initialPassword } }), 200);
+    const anotherAdmission = await payload(await anotherTab(`${route}/join`, { body: {} }), 201);
+    assert.notEqual(anotherAdmission.participant.id, aId);
+    assert.equal(anotherAdmission.participant.isModerator, true);
+    const again = connect(anotherAdmission.roomToken);
+    const againState = await again.state;
+    assert.equal(againState.participants.find(entry => entry.id === anotherAdmission.participant.id)?.isModerator, true);
+    assert.equal((await command(organizer.socket, 'moderation:kick', { id: aId })).code, 'PROTECTED_PARTICIPANT');
+    assert.equal((await command(organizer.socket, 'moderation:kick', { id: anotherAdmission.participant.id })).code, 'PROTECTED_PARTICIPANT');
+
+    for (const id of [organizerId, bId]) {
+      assert.equal((await command(a.socket, 'moderation:kick', { id })).code, 'PROTECTED_PARTICIPANT');
+      assert.equal((await command(a.socket, 'moderation:mute', { id, source: 'camera' })).code, 'PROTECTED_PARTICIPANT');
+      assert.equal((await command(a.socket, 'moderation:request-unmute', { id })).code, 'PROTECTED_PARTICIPANT');
+      assert.equal((await command(a.socket, 'moderation:grant-media', { id, source: 'mic', allow: true })).code, 'PROTECTED_PARTICIPANT');
+    }
+    assert.equal((await command(a.socket, 'moderation:end')).code, 'HOST_REQUIRED');
+    assert.equal((await first(route, { method: 'DELETE' })).status, 403);
+    const muted = socketEvent(visitor.socket, 'room:muted');
+    assert.deepEqual(await command(a.socket, 'moderation:mute-all'), { ok: true });
+    assert.deepEqual(await muted, { source: 'mic' });
+    const database = app.get(PrismaService);
+    const protectedIds = [organizerId, aId, bId, anotherAdmission.participant.id];
+    assert.equal(await database.roomMember.count({ where: { id: { in: protectedIds }, micLocked: true } }), 0);
+    assert.deepEqual(await command(visitor.socket, 'media:request-enable', { source: 'mic' }), { ok: true });
+    assert.deepEqual(await command(a.socket, 'moderation:grant-media', { id: guestId, source: 'mic', allow: true }), { ok: true });
+    const kicked = socketEvent(visitor.socket, 'room:kicked');
+    assert.deepEqual(await command(a.socket, 'moderation:kick', { id: guestId }), { ok: true });
+    await kicked;
+    assert.equal((await guest(`${route}/join`, { body: { name: 'Гість' } })).status, 403);
+
+    const removal = socketEvent(again.socket, 'room:participants');
+    assert.deepEqual(await assign(organizer.socket, aId, false), { ok: true });
+    const updated = await removal as State['participants'];
+    assert.ok(protectedIds.every(id => updated.some(entry => entry.id === id)));
+    assert.ok(updated.filter(entry => [aId, anotherAdmission.participant.id].includes(entry.id)).every(entry => !entry.isModerator));
+    assert.equal((await command(again.socket, 'moderation:mute-all')).code, 'MODERATOR_REQUIRED');
+    assert.deepEqual(await payload(await first('/api/rooms'), 200), []);
+
+    await payload(await owner(`${route}/invite`, { body: { email: secondEmail } }), 201);
+    const verificationToken = await receivedToken(mailByRecipient.get(secondEmail) ?? [], 'verify-email');
+    await payload(await second('/api/auth/verify-email', { body: { token: verificationToken } }), 200);
+    assert.deepEqual(await assign(organizer.socket, bId, false), { ok: true });
+    const stillInvited = await payload(await second('/api/rooms'), 200);
+    assert.equal(stillInvited.length, 1);
+    assert.equal(stillInvited[0].code, interview.code);
+    assert.equal(stillInvited[0].isModerator, false);
+
+    // Keep independent sockets open for the same account long enough to overlap by at least a full second.
+    await wait(1200);
+    const stats = await payload(await first('/api/rooms/stats'), 200);
+    const intervals = await database.attendanceInterval.findMany({
+      where: { userId: firstUser.id }, orderBy: { startedAt: 'asc' },
+    });
+    assert.equal(intervals.length, 2);
+    const [left, right] = intervals;
+    const independentSum = (left.observedUntil.getTime() - left.startedAt.getTime()
+      + right.observedUntil.getTime() - right.startedAt.getTime()) / 1000;
+    assert.ok(stats.attendedSeconds > 0);
+    assert.ok(left.observedUntil >= right.startedAt);
+    assert.equal(stats.attendedSeconds, Math.floor((right.observedUntil.getTime() - left.startedAt.getTime()) / 1000));
+    assert.ok(stats.attendedSeconds < Math.floor(independentSum));
+    assert.equal(stats.hostedInterviews, 0);
+    assert.equal((await payload(await owner('/api/rooms/stats'), 200)).hostedInterviews, 0);
+    const formerModeratorKicked = socketEvent(again.socket, 'room:kicked');
+    assert.deepEqual(await command(organizer.socket, 'moderation:kick', { id: aId }), { ok: true });
+    await formerModeratorKicked;
+    assert.equal((await first(`${route}/join`, { body: {} })).status, 403);
+    assert.deepEqual(await payload(await first('/api/rooms'), 200), []);
+    assert.deepEqual(await command(organizer.socket, 'moderation:end'), { ok: true });
+    assert.equal((await payload(await owner('/api/rooms/stats'), 200)).hostedInterviews, 1);
+
+    const unattended = await payload(await owner('/api/rooms', {
+      body: { ...meeting, kind: 'interview', startsAt: new Date(Date.now() + 3600000).toISOString() },
+    }), 201);
+    await database.room.update({
+      where: { code: unattended.code },
+      data: { scheduledAt: new Date(Date.now() - 3600000), endsAt: new Date(Date.now() - 1000) },
+    });
+    await app.get(RoomService).expireIfEmpty(unattended.code);
+    assert.ok((await database.room.findUniqueOrThrow({ where: { code: unattended.code } })).endedAt);
+    assert.equal((await payload(await owner('/api/rooms/stats'), 200)).hostedInterviews, 1);
+  });
+
+  await t.test('завершене інтерв’ю з одним організатором враховується у статистиці', async () => {
+    const before = await payload(await owner('/api/rooms/stats'), 200);
+    const interview = await payload(await owner('/api/rooms', {
+      body: { ...meeting, kind: 'interview', generatePassword: false },
+    }), 201);
+    const route = `/api/rooms/${interview.code}`;
+    const database = app.get(PrismaService);
+    const getRoom = () => database.room.findUniqueOrThrow({ where: { code: interview.code } });
+    const admission = await payload(await owner(`${route}/join`, { body: {} }), 201);
+    assert.equal((await getRoom()).conductedAt, null);
+
+    const solo = connect(admission.roomToken);
+    const state = await solo.state;
+    assert.deepEqual(state.participants.map(entry => entry.id), [admission.participant.id]);
+    assert.ok((await getRoom()).conductedAt);
+    assert.equal((await payload(await owner('/api/rooms/stats'), 200)).hostedInterviews, before.hostedInterviews);
+
+    assert.deepEqual(await command(solo.socket, 'moderation:end'), { ok: true });
+    assert.ok((await getRoom()).endedAt);
+    assert.equal((await payload(await owner('/api/rooms/stats'), 200)).hostedInterviews, before.hostedInterviews + 1);
+  });
+
   const recorder = requestClient(base);
   const recorderAdmission = async () => {
     await payload(await recorder('/api/auth/login', { body: { email, password: initialPassword } }), 200);
@@ -378,7 +582,7 @@ test('PostgreSQL, HTTP, Socket.IO та проксі LiveKit', { skip: !databaseU
   assert.equal((await command(g.socket, 'media:state', { mic: true, camera: false })).code, 'MEDIA_LOCKED');
   assert.equal((await command(g.socket, 'hand:set', { raised: true })).ok, true);
   assert.equal((await command(g.socket, 'media:request-enable', { source: 'mic' })).ok, true);
-  assert.equal((await command(g.socket, 'moderation:grant-media', { id: member.participant.id, source: 'mic', allow: true })).code, 'HOST_REQUIRED');
+  assert.equal((await command(g.socket, 'moderation:grant-media', { id: member.participant.id, source: 'mic', allow: true })).code, 'MODERATOR_REQUIRED');
   assert.equal((await command(h.socket, 'moderation:grant-media', { id: member.participant.id, source: 'mic', allow: false })).ok, true);
   assert.equal((await command(h.socket, 'moderation:grant-media', { id: member.participant.id, source: 'mic', allow: true })).code, 'MEDIA_REQUEST_NOT_FOUND');
   assert.equal((await command(g.socket, 'media:request-enable', { source: 'mic' })).ok, true);
@@ -455,7 +659,7 @@ test('PostgreSQL, HTTP, Socket.IO та проксі LiveKit', { skip: !databaseU
   assert.equal((await owner(`${path}/join`, { body: {} })).status, 410);
 
   assert.equal((await owner('/api/auth/forgot-password', { body: { email } })).status, 200);
-  const resetToken = await receivedToken(mail);
+  const resetToken = await receivedToken(mail, 'reset-password');
   const reset = () => stranger('/api/auth/reset-password', { body: { token: resetToken, password: changedPassword } });
   const attempts = await Promise.all([reset(), reset()]);
   assert.deepEqual(attempts.map(response => response.status).sort(), [200, 400]);
@@ -628,11 +832,12 @@ function requestClient(base: string) {
   };
 }
 
-async function receivedToken(mail: string[]) {
+async function receivedToken(mail: string[], action: 'verify-email' | 'reset-password') {
+  const pattern = new RegExp(`/${action}\\?token=([\\w-]{43})`);
   for (let attempt = 0; attempt < 40; attempt++) {
-    const token = mail.join('\n').match(/token=([\w-]{43})/)?.[1];
+    const token = mail.join('\n').match(pattern)?.[1];
     if (token) return token;
     await new Promise(resolve => setTimeout(resolve, 50));
   }
-  throw new Error('Тестовий SMTP не отримав посилання для відновлення.');
+  throw new Error('Тестовий SMTP не отримав очікуване посилання.');
 }

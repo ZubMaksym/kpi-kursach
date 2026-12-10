@@ -51,7 +51,15 @@ export class RoomAccess {
     }
     if (member.room.endedAt) throw endedRoom();
     if (await this.isBanned(member.roomId, banKey(member))) throw bannedMember();
-    return { member, room: member.room, isHost: member.userId === member.room.ownerId };
+    const isHost = member.userId === member.room.ownerId;
+    const isModerator = !isHost && await this.isModerator(member.roomId, member.userId);
+    return { member, room: member.room, isHost, isModerator };
+  }
+
+  async isModerator(roomId: string, userId: string | null | undefined) {
+    return !!userId && !!await this.db.roomModerator.findUnique({
+      where: { roomId_userId: { roomId, userId } }, select: { userId: true },
+    });
   }
 
   async locate(code: string) {
@@ -107,13 +115,15 @@ export function scheduledEnd(room: Pick<Room, 'scheduledAt' | 'endsAt'>) {
 }
 
 export function participantState(code: string, member: Pick<AdmittedMember['member'],
-  'id' | 'displayName' | 'handRaised' | 'micLocked' | 'cameraLocked' | 'micRequested' | 'cameraRequested' | 'user'>,
-  isHost: boolean, mic = false, camera = false,
+  'id' | 'userId' | 'displayName' | 'handRaised' | 'micLocked' | 'cameraLocked' | 'micRequested' | 'cameraRequested' | 'user'>,
+  isHost: boolean, isModerator: boolean,
 ) {
   return {
     id: member.id,
     name: member.displayName,
     isHost,
+    isModerator,
+    isGuest: member.userId === null,
     avatarUrl: member.user?.avatarVersion
       ? `/api/rooms/${code}/participants/${member.id}/avatar?v=${member.user.avatarVersion}` : null,
     handRaised: member.handRaised,
@@ -121,13 +131,19 @@ export function participantState(code: string, member: Pick<AdmittedMember['memb
     cameraLocked: member.cameraLocked,
     micRequested: member.micRequested,
     cameraRequested: member.cameraRequested,
-    mic: mic && !member.micLocked,
-    camera: camera && !member.cameraLocked,
+    mic: false,
+    camera: false,
   };
 }
 
 export function requireHost(room: Room, userId: string | null | undefined) {
   if (room.ownerId !== userId) throw apiError(403, 'HOST_REQUIRED', 'Only the organizer can perform this action.');
+}
+
+export function requireModerator(actor: AdmittedMember) {
+  if (!actor.isHost && !actor.isModerator) {
+    throw apiError(403, 'MODERATOR_REQUIRED', 'Only the organizer or a moderator can perform this action.');
+  }
 }
 
 export function banKey(member: { userId: string | null; principal: string }) {
