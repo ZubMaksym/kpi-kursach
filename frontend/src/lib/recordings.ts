@@ -99,6 +99,16 @@ export async function listRecordings(owner: string, signal?: AbortSignal): Promi
   }, signal);
 }
 
+export async function countRecordings(owner: string, signal?: AbortSignal): Promise<number> {
+  return withSessionSignal(async access => {
+    await verifySession(owner, access);
+    await recoverDrafts(owner, access);
+    const count = await withRecordings('readonly', store => store.index('owner').count(owner), access);
+    access.throwIfAborted();
+    return count;
+  }, signal);
+}
+
 export async function saveRecording(record: LocalRecording, signal?: AbortSignal) {
   await withStores([storeName, chunksStore], 'readwrite', transaction => {
     const range = IDBKeyRange.bound([record.id, 0], [record.id, Number.MAX_SAFE_INTEGER]);

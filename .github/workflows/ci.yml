@@ -26,9 +26,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       DATABASE_URL: postgresql://conference:conference_test_only@127.0.0.1:5432/conference_test
       TEST_DATABASE_URL: postgresql://conference:conference_test_only@127.0.0.1:5432/conference_test
+      TEST_AUTH_REDIS_URL: redis://127.0.0.1:6379
     defaults:
       run:
         working-directory: backend

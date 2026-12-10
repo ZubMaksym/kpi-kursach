@@ -16,5 +16,7 @@ coverage/
 test-results/
 playwright-report/
 .idea/
-.railway/
+**/.railway/*
+!/.railway/package.json
+!/.railway/railway.ts
 .DS_Store

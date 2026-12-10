@@ -15,11 +15,13 @@ export class RegisterInput extends LoginInput {
   name!: string;
 }
 
-export class ResetInput {
+export class VerificationInput {
   @IsString()
   @Matches(/^[A-Za-z0-9_-]{43}$/)
   token!: string;
+}
 
+export class ResetInput extends VerificationInput {
   @IsString()
   @MaxLength(72)
   password!: string;

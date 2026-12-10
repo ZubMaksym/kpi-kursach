@@ -56,10 +56,10 @@ export class LiveKitService {
     }
   }
 
-  async otherParticipants(code: string, hostIds: Set<string>) {
+  async participantIdentities(code: string) {
     try {
       const participants = await this.client.listParticipants(code);
-      return participants.map(({ identity }) => identity).filter(id => !hostIds.has(id));
+      return participants.map(({ identity }) => identity);
     } catch (error) {
       if (isMissing(error)) return [];
       return this.fail();

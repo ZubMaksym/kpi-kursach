@@ -10,6 +10,44 @@ async function enter(page: Page) {
   await expect(page.getByText('Наживо', { exact: true })).toBeVisible({ timeout: 15_000 });
 }
 
+async function verifyShareModes(page: Page) {
+  const tile = page.locator('.tile-screen');
+  const expand = tile.getByRole('button', { name: 'Повноекранний режим', exact: true });
+  const collapse = tile.getByRole('button', { name: 'Вийти з повноекранного режиму', exact: true });
+  const videos = await tile.evaluateHandle(element => ({
+    screen: element.querySelector<HTMLVideoElement>(':scope > video')!,
+    camera: element.querySelector<HTMLVideoElement>('.screen-camera video')!,
+  }));
+  try {
+    const checkPlayback = async () => {
+      const start = await videos.evaluate(({ screen, camera }) => [screen.currentTime, camera.currentTime]);
+      await expect.poll(() => videos.evaluate(({ screen, camera }, times) =>
+        [screen, camera].every((video, i) => video?.isConnected && video.videoWidth > 0 && video.currentTime > times[i]), start)).toBe(true);
+      await expect(tile.locator(':scope > video')).toHaveCSS('object-fit', 'contain');
+      await expect(tile.locator('.tile-label')).toHaveText(/Демонстрація екрана · Організатор/);
+    };
+    await checkPlayback();
+    for (const native of [true, false]) {
+      if (!native) await page.evaluate(() => Object.defineProperty(document, 'fullscreenEnabled', { value: false, configurable: true }));
+      await expand.click();
+      await expect(collapse).toBeVisible();
+      await expect.poll(() => tile.evaluate((element, useNative) => {
+        const bounds = element.getBoundingClientRect();
+        const active = useNative ? document.fullscreenElement === element : !!element.closest('dialog:modal');
+        return active && Math.abs(bounds.width - innerWidth) <= 1 && Math.abs(bounds.height - innerHeight) <= 1;
+      }, native)).toBe(true);
+      await checkPlayback();
+      if (native) await page.keyboard.press('Escape');
+      else await collapse.click();
+      await expect(expand).toBeFocused();
+      await checkPlayback();
+    }
+  } finally {
+    await page.evaluate(() => Reflect.deleteProperty(document, 'fullscreenEnabled'));
+    await videos.dispose();
+  }
+}
+
 test('Після розриву сигналінгу клієнт повторює підключення без перезавантаження', async ({ owner, browser }) => {
   const room = await result(await owner.post('/api/rooms', { data: meeting }));
   const page = await browser.newPage({ storageState: await owner.storageState() });
@@ -83,14 +121,29 @@ test('UC-4–7 · дзвінок в інтерфейсі, чат, демонст
       nodes.filter(node => node instanceof HTMLVideoElement && node.videoWidth > 0 && node.currentTime > 0).length)).toBeGreaterThanOrEqual(3);
     await expect.poll(() => guest.locator('.tile-screen video').evaluateAll(nodes =>
       nodes.filter(node => node instanceof HTMLVideoElement && node.videoWidth > 0).length)).toBe(2);
-    for (const viewer of [guest, host]) {
-      await button(viewer, 'Повноекранний режим').click();
-      await expect.poll(() => viewer.evaluate(() => !!document.fullscreenElement)).toBe(true);
-      await viewer.keyboard.press('Escape');
-      await expect.poll(() => viewer.evaluate(() => !!document.fullscreenElement)).toBe(false);
-    }
+    for (const page of [host, guest]) await verifyShareModes(page);
+    const expand = button(guest, 'Повноекранний режим');
+    const collapse = button(guest, 'Вийти з повноекранного режиму');
+    await guest.evaluate(() => Object.defineProperty(document, 'fullscreenEnabled', { value: false, configurable: true }));
+    await expand.click();
+    const fallback = guest.getByRole('dialog', { name: 'Повноекранний перегляд' });
+    await expect(fallback.locator('video').first()).toBeVisible();
+    await guest.keyboard.press('Escape');
+    await expect(fallback).toHaveCount(0);
+    await expect(expand).toBeFocused();
+    await guest.evaluate(() => Reflect.deleteProperty(document, 'fullscreenEnabled'));
+    await expand.click();
+    await expect(collapse).toBeVisible();
+    const presenterCamera = guest.locator('.tile-screen .screen-camera');
+    await button(host, 'Вимкнути камеру').click();
+    await expect(presenterCamera.locator('.avatar')).toBeVisible();
+    await button(host, 'Увімкнути камеру').click();
+    await expect.poll(() => presenterCamera.locator('video').evaluate((video: HTMLVideoElement) => video.videoWidth)).toBeGreaterThan(0);
+    await expect(collapse).toBeVisible();
     await button(host, 'Зупинити демонстрацію екрана').click();
     await expect(guest.getByText(/Демонстрація екрана · Організатор/)).toHaveCount(0);
+    await expect.poll(() => guest.evaluate(() => document.fullscreenElement === null)).toBe(true);
+    await expect(button(guest, 'Покинути зустріч')).toBeInViewport();
 
     await button(host, 'Розпочати запис').click();
     await host.getByRole('dialog').getByRole('button', { name: 'Розпочати запис' }).click();

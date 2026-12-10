@@ -26,7 +26,7 @@ test('UC-1/2 · реєстрація, оновлення профілю й од�
       multipart: { file: { name: 'spoof.png', mimeType: 'image/png', buffer: Buffer.from('not an image') } },
     })).status()).toBe(400);
     await result(await request.post('/api/auth/forgot-password', { data: { email } }));
-    const token = (await readTestMail(request, email)).match(/token=([\w-]+)/)?.[1];
+    const token = (await readTestMail(request, email, 'Відновлення')).match(/token=([\w-]+)/)?.[1];
     expect(!!token).toBe(true);
     const reset = () => independent.post('/api/auth/reset-password', { data: { token, password: newPassword } });
     const attempts = await Promise.all([reset(), reset()]);
