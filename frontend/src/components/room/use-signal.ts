@@ -4,6 +4,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { io, type Socket } from 'socket.io-client';
 import { errorMessage, type Admission, type MediaSource, type Message, type Participant } from '@/lib/api';
 import { UiError } from '@/lib/errors';
+import { createHandChime } from './hand-chime';
 
 type RoomState = { participants: Participant[]; messages: Message[]; recording: boolean; locked: boolean };
 type Ack = { ok: true } | { ok: false; code?: string; message?: string };
@@ -87,9 +88,12 @@ export function useSignal(admission: Admission, callbacks: {
       reconnectionDelayMax: 4000,
     });
     socketRef.current = socket;
+    const handChime = createHandChime();
+    let hands = new Map<string, boolean>();
 
     function unavailable(error: string) {
       ready.current = false;
+      hands.clear();
       recordingIndicator.current = false;
       generation.current += 1;
       queue.current = Promise.resolve();
@@ -104,10 +108,14 @@ export function useSignal(admission: Admission, callbacks: {
     }
 
     function publishParticipants(next: Participant[], resync = false) {
+      const raised = !resync && ready.current && next.some(member =>
+        member.id !== admission.participant.id && member.handRaised && hands.get(member.id) === false);
+      hands = new Map(next.map(member => [member.id, member.handRaised]));
       const previous = self.current;
       self.current = next.find(member => member.id === admission.participant.id);
       if (self.current) selfChanged(self.current, previous, resync);
       setParticipants(next);
+      if (raised) handChime.play();
     }
 
     function closeRoom(reason: string) {
@@ -167,6 +175,7 @@ export function useSignal(admission: Admission, callbacks: {
       socketRef.current = null;
       socket.removeAllListeners();
       socket.disconnect();
+      handChime.dispose();
     };
   }, [admission.participant.id, admission.roomToken, rememberMessage]);
 

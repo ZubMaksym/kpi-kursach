@@ -209,6 +209,7 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
     setPanel(name);
   }
 
+  const localShare = live.members.find(member => member.local && member.screen);
   return <main id="main" tabIndex={-1} className="room-shell">
     <header className="room-header">
       <SkipLink />
@@ -233,6 +234,10 @@ export function MeetingRoom({ admission, preferences, owner, onExit }: {
         {signal.error && <p className="room-status" role="status">{signal.error}</p>}
         {!connected && live.mediaConnection !== ConnectionState.Connecting && <p className="room-status" role="status">Відновлюємо відеозв’язок…</p>}
         {connected && !live.mic && !live.camera && !live.sharing && <p className="view-mode" role="status">Режим перегляду</p>}
+        {localShare && <p className="room-status" role="status" data-local-share>
+          <span>{localShare.screenAudio ? 'Звук трансляції увімкнено' : 'Демонстрація без звуку'}</span>
+          {!localShare.screenAudio && ' · Щоб додати звук, почніть демонстрацію ще раз і увімкніть передачу звуку у вікні вибору джерела.'}
+        </p>}
         <Notice>{live.error || error || local.error}</Notice>
         {mediaStatus && <p className="room-status" role="status">{mediaStatus}</p>}
         {awaitingMedia.length > 0 && <p className="room-status" role="status">Очікуємо дозволу на {awaitingMedia.join(' та ')}.</p>}
