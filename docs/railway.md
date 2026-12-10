@@ -35,7 +35,7 @@ railway up --service web
 
 ## Prisma Studio
 
-Для `prisma-studio` додайте приватний `DATABASE_URL` на роль `videoconf_studio`. Після міграцій запустіть [reader.sql](../infra/railway/studio/reader.sql) від імені адміністратора PostgreSQL, передавши аргумент `studio_verifier` зі SCRAM-верифікатором нового пароля. Надані дозволи обмежують читання даними користувачів, кімнат, учасників і чату. Хеші паролів, дані сесій і токени відновлення недоступні цій ролі.
+Для `prisma-studio` додайте приватний `DATABASE_URL` на роль `videoconf_studio`. Після міграцій запустіть [reader.sql](../infra/railway/studio/reader.sql) від імені адміністратора PostgreSQL. Під час першого запуску передайте `studio_verifier` зі SCRAM-верифікатором нового пароля. Роль має доступ лише на читання до подань користувачів, кімнат, учасників і чату в схемі `studio`.
 
 ~~~sh
 railway up infra/railway/studio --path-as-root --service prisma-studio
@@ -43,7 +43,7 @@ railway ssh config --service prisma-studio --alias railway-videoconf-studio --id
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5555:127.0.0.1:5555 railway-videoconf-studio
 ~~~
 
-Зареєструйте свій публічний SSH-ключ у Railway перед підключенням. Поки SSH-тунель відкритий, Studio доступна на [http://localhost:5555](http://localhost:5555). Сервісу Studio не потрібен публічний домен або TCP Proxy.
+Зареєструйте свій публічний SSH-ключ у Railway перед підключенням. Поки SSH-тунель відкритий, Studio доступна на [http://localhost:5555](http://localhost:5555). У списку Schema виберіть `studio`, далі відкрийте `User` або інше подання. Сервісу Studio не потрібен публічний домен або TCP Proxy.
 
 ## CI та автоматичний деплой
 
