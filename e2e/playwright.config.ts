@@ -1,3 +1,4 @@
+import { appOrigin } from './environment';
 import { defineConfig } from '@playwright/test';
 
 const selected = process.env.TEST_BROWSER || 'chrome';
@@ -10,7 +11,7 @@ export default defineConfig({
   workers: 1,
   reporter: 'list',
   use: {
-    baseURL: 'https://localhost:8443',
+    baseURL: appOrigin,
     ignoreHTTPSErrors: true,
     browserName,
     channel: browserName === 'chromium' ? selected : undefined,

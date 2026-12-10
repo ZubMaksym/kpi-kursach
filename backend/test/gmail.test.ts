@@ -78,7 +78,7 @@ test('Gmail send failure hides provider details and refreshes on the next reques
   });
 
   await assert.rejects(mail.send('guest@example.test', 'Invite', 'Test'), {
-    message: 'Поштовий сервіс не прийняв лист. Спробуйте пізніше.',
+    message: 'The mail service did not accept the message. Try again later.',
   });
   assert.equal(sends, 1);
   await mail.send('guest@example.test', 'Invite', 'New request');
@@ -93,7 +93,7 @@ test('Gmail authorization failure does not submit a message', async t => {
     return Response.json({ error: 'invalid_grant' }, { status: 400 });
   });
   await assert.rejects(mail.send('guest@example.test', 'Invite', 'Test'), {
-    message: 'Поштовий сервіс не прийняв лист. Спробуйте пізніше.',
+    message: 'The mail service did not accept the message. Try again later.',
   });
   assert.equal(fetchMock.mock.callCount(), 1);
 });

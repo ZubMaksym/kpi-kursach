@@ -1,3 +1,4 @@
+import { appOrigin } from '../environment';
 import { expect, type APIRequestContext } from '@playwright/test';
 import { io, type Socket } from 'socket.io-client';
 import { meeting, result, test } from './fixtures';
@@ -17,10 +18,10 @@ function next<T = unknown>(socket: Socket, event: string) {
 }
 
 function connect(token: string) {
-  const socket = io('https://localhost:8443', {
+  const socket = io(appOrigin, {
     auth: { token }, transports: ['websocket'], rejectUnauthorized: false,
     forceNew: true, autoConnect: false, reconnection: false,
-    extraHeaders: { Origin: 'https://localhost:8443' },
+    extraHeaders: { Origin: appOrigin },
   });
   const state = next<State>(socket, 'room:state');
   socket.connect();
@@ -34,7 +35,7 @@ test('Сигналінг · 15 учасників, одна трансляція
     const room = await result(await owner.post('/api/rooms', { data: meeting }));
     for (let index = 0; index < 14; index++) {
       guests.push(await playwright.request.newContext({
-        baseURL: 'https://localhost:8443', ignoreHTTPSErrors: true,
+        baseURL: appOrigin, ignoreHTTPSErrors: true,
       }));
     }
     const joined = await Promise.all([owner, ...guests].map(async (client, index) => {

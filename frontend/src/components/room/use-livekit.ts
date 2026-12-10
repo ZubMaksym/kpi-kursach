@@ -53,17 +53,7 @@ type MediaAction = 'mic' | 'camera' | 'screen';
 async function toggle(room: Room, target: MediaAction, enabled: boolean) {
   if (target === 'mic') await room.localParticipant.setMicrophoneEnabled(enabled);
   else if (target === 'camera') await room.localParticipant.setCameraEnabled(enabled);
-  else {
-    await room.localParticipant.setScreenShareEnabled(enabled, { audio: true });
-    if (enabled && room.localParticipant.isScreenShareEnabled && room.localParticipant.isCameraEnabled) {
-      try {
-        await room.localParticipant.setCameraEnabled(false);
-      } catch (error) {
-        await room.localParticipant.setScreenShareEnabled(false);
-        throw error;
-      }
-    }
-  }
+  else await room.localParticipant.setScreenShareEnabled(enabled, { audio: true });
 }
 
 export function useLiveKit(admission: Admission, preferences: MediaPreferences, onExit: (reason: string) => void) {
@@ -172,7 +162,7 @@ export function useLiveKit(admission: Admission, preferences: MediaPreferences, 
     const work = room.switchActiveDevice(kind, id || 'default', Boolean(id));
     operation.current = work;
     try {
-      if (!await work) throw new Error();
+      if (!await work) throw new Error('The requested media device could not be selected.');
       if (roomRef.current === room) setDevices(current => ({ ...current, [kind]: id }));
     } catch (problem) {
       if (roomRef.current === room) setError(explainMediaError(problem));

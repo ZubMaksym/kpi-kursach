@@ -1,4 +1,5 @@
 const dateFormat = new Intl.DateTimeFormat('uk-UA', { dateStyle: 'medium', timeStyle: 'short' });
+const dayFormat = new Intl.DateTimeFormat('uk-UA', { dateStyle: 'medium' });
 const timeFormat = new Intl.DateTimeFormat('uk-UA', { hour: '2-digit', minute: '2-digit' });
 
 export function displayDate(date: string) {
@@ -7,6 +8,33 @@ export function displayDate(date: string) {
 
 export function displayTime(date: string) {
   return timeFormat.format(new Date(date));
+}
+
+export function scheduledEnd(startsAt: string, endsAt?: string | null) {
+  return endsAt ?? new Date(new Date(startsAt).getTime() + 60 * 60_000).toISOString();
+}
+
+export function displayMeetingRange(startsAt: string, endsAt?: string | null) {
+  const start = new Date(startsAt);
+  const end = new Date(scheduledEnd(startsAt, endsAt));
+  if (start.toDateString() === end.toDateString()) {
+    return `${dayFormat.format(start)}, ${timeFormat.format(start)}–${timeFormat.format(end)}`;
+  }
+  return `${dateFormat.format(start)} — ${dateFormat.format(end)}`;
+}
+
+export function defaultEndInput(start: string) {
+  const value = parseLocalDateTime(start);
+  if (!value) return '';
+  const end = new Date(value.getTime() + 60 * 60_000);
+  const localInput = (date: Date) => new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  const input = localInput(end);
+  const parsed = parseLocalDateTime(input);
+  // A datetime-local input cannot select the second occurrence of a repeated wall time.
+  if (parsed && parsed < end && parsed.getTimezoneOffset() !== end.getTimezoneOffset()) {
+    return localInput(new Date(end.getTime() + (end.getTimezoneOffset() - parsed.getTimezoneOffset()) * 60_000));
+  }
+  return input;
 }
 
 export function displayBytes(size: number) {

@@ -7,7 +7,7 @@ type AuditEvent =
   | 'auth.register' | 'auth.login' | 'auth.login_denied' | 'auth.logout'
   | 'auth.reset' | 'auth.reset_mail_failed' | 'user.deleted'
   | 'room.created' | 'room.calendar_failed' | 'room.calendar_compensation_failed' | 'room.invite_failed'
-  | 'room.muted' | 'room.kicked' | 'room.ended' | 'room.media_failed'
+  | 'room.muted' | 'room.kicked' | 'room.ended' | 'room.deleted' | 'room.cleanup_failed' | 'room.media_failed'
   | 'signal.connection_failed' | 'signal.upstream_failed' | 'http.request_failed';
 
 @Injectable()
@@ -20,9 +20,9 @@ export class Audit implements OnModuleDestroy {
       this.stream = createWriteStream(join(settings.logDir, 'backend.log'), {
         flags: 'a', mode: 0o600,
       });
-      this.stream.on('error', () => console.error('Не вдалося записати журнал бекенду.'));
+      this.stream.on('error', () => console.error('Could not write the backend audit log.'));
     } catch {
-      console.error('Не вдалося створити журнал бекенду.');
+      console.error('Could not create the backend audit log.');
     }
   }
 

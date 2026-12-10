@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { ArrowRight, Hash, LogIn } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { api, errorMessage, passwordHint, validNewPassword } from '@/lib/api';
+import { localizeError } from '@/lib/errors';
 import { extractRoomCode, roomPath } from '@/lib/presentation';
 import { Brand, Notice, SkipLink } from './ui';
 import { PasswordField } from './forms';
@@ -98,7 +99,7 @@ export function AuthScreen({ mode, token, returnTo }: { mode: Mode; token?: stri
     setError('');
     if (newPassword && !validNewPassword(password)) {
       setPasswordInvalid(true);
-      setError('Пароль має містити щонайменше 8 символів, літеру й цифру та займати до 72 байтів.');
+      setError(localizeError('INVALID_PASSWORD')!);
       return;
     }
     if (mode === 'register' && !name.trim()) {

@@ -1,10 +1,12 @@
-import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { apiError } from '../common/http-errors';
+import { Injectable } from '@nestjs/common';
 import { AccessToken, RoomServiceClient, TokenVerifier, TrackSource, TwirpError } from 'livekit-server-sdk';
 import { Audit } from '../common/audit';
 import { codePattern, uuidPattern } from '../common/input';
 import { Settings } from '../common/settings';
 
 export type MediaSource = 'mic' | 'camera';
+export type MediaLocks = { micLocked: boolean; cameraLocked: boolean };
 
 @Injectable()
 export class LiveKitService {
@@ -16,7 +18,7 @@ export class LiveKitService {
     this.verifier = new TokenVerifier(settings.livekitKey, settings.livekitSecret);
   }
 
-  issue(code: string, member: { id: string; displayName: string }) {
+  issue(code: string, member: { id: string; displayName: string } & MediaLocks) {
     const token = new AccessToken(this.settings.livekitKey, this.settings.livekitSecret, {
       identity: member.id, name: member.displayName, ttl: '5m',
     });
@@ -24,6 +26,7 @@ export class LiveKitService {
       room: code,
       roomJoin: true,
       canPublish: true,
+      canPublishSources: publishSources(member),
       canSubscribe: true,
       canPublishData: false,
       canUpdateOwnMetadata: false,
@@ -63,6 +66,33 @@ export class LiveKitService {
     }
   }
 
+  async hasParticipants(code: string) {
+    try {
+      return (await this.client.listParticipants(code)).length > 0;
+    } catch (error) {
+      if (isMissing(error)) return false;
+      return this.fail();
+    }
+  }
+
+  async updateMediaPermissions(code: string, member: { id: string } & MediaLocks) {
+    try {
+      await this.client.updateParticipant(code, member.id, {
+        permission: {
+          canPublish: true,
+          canPublishSources: publishSources(member),
+          canSubscribe: true,
+          canPublishData: false,
+          canUpdateMetadata: false,
+        },
+      });
+      return true;
+    } catch (error) {
+      if (isMissing(error)) return false;
+      return this.fail();
+    }
+  }
+
   async kick(code: string, memberId: string) {
     try {
       await this.client.removeParticipant(code, memberId);
@@ -81,8 +111,15 @@ export class LiveKitService {
 
   private fail(): never {
     this.audit.write('room.media_failed');
-    throw new ServiceUnavailableException('Медіасервер недоступний. Спробуйте пізніше.');
+    throw apiError(503, 'MEDIA_UNAVAILABLE', 'The media service is unavailable. Try again later.');
   }
+}
+
+function publishSources(member: MediaLocks) {
+  const sources = [TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO];
+  if (!member.micLocked) sources.push(TrackSource.MICROPHONE);
+  if (!member.cameraLocked) sources.push(TrackSource.CAMERA);
+  return sources;
 }
 
 function isMissing(error: unknown) {

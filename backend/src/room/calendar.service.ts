@@ -26,7 +26,7 @@ export class CalendarService {
     return `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(this.calendarId!)}/events`;
   }
 
-  async insert(room: { id: string; title: string }, startsAt: Date, inviteUrl: string) {
+  async insert(room: { id: string; title: string }, startsAt: Date, inviteUrl: string, endsAt = calendarEventEnd(startsAt)) {
     const eventId = room.id.replace(/-/g, '');
     const endpoint = this.endpoint;
     const body = JSON.stringify({
@@ -34,7 +34,7 @@ export class CalendarService {
       summary: room.title,
       location: inviteUrl,
       start: { dateTime: startsAt.toISOString() },
-      end: { dateTime: calendarEventEnd(startsAt).toISOString() },
+      end: { dateTime: endsAt.toISOString() },
     });
 
     // A deterministic ID makes a retry safe when the remote response was lost.
@@ -62,6 +62,7 @@ export class CalendarService {
   }
 
   async remove(roomId: string) {
+    if (!this.enabled) return false;
     try {
       const eventId = roomId.replace(/-/g, '');
       const response = await this.request(`${this.endpoint}/${eventId}`, 3500, { method: 'DELETE' });
