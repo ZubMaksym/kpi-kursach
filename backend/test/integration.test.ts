@@ -146,6 +146,19 @@ test('PostgreSQL, HTTP, Socket.IO та проксі LiveKit', { skip: !databaseU
   assert.equal((await owner(`${path}/invite`, { body: { email: 'guest@example.test', password: 'invalid' } })).status, 400);
   assert.equal((await owner(`${path}/invite`, { body: { email: 'guest@example.test', password: room.password } })).status, 201);
   assert.ok(mail.some(body => body.includes(room.code)));
+  assert.doesNotMatch(mail.at(-1)!, /videoconf\.ics/);
+
+  const calendarInvite = await owner(`/api/rooms/${future.code}/invite`, {
+    body: { email: 'guest@example.test', password: future.password },
+  });
+  assert.equal(calendarInvite.status, 201);
+  const calendarMail = mail.at(-1)!;
+  assert.match(calendarMail, /filename=videoconf\.ics/);
+  const templateText = calendarMail.match(/https:\/\/calendar\.google\.com\/calendar\/render\?[^\r\n]+/)?.[0];
+  assert.ok(templateText);
+  assert.equal(new URL(templateText).searchParams.get('location'), future.inviteUrl);
+  assert.ok(calendarMail.includes(future.password));
+  assert.ok(!templateText.includes(future.password));
 
   await t.test('QA-01/03: очікуваний акаунт перевіряється до змін профілю, кімнати, запрошення та входу', async () => {
     const changed = requestClient(base);

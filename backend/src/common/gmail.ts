@@ -1,4 +1,4 @@
-import nodemailer from 'nodemailer';
+import nodemailer, { type SendMailOptions } from 'nodemailer';
 import { GoogleAccessToken, type GoogleOAuthConfig } from './google-access-token';
 
 export class Gmail {
@@ -9,8 +9,8 @@ export class Gmail {
     this.authorization = new GoogleAccessToken(config);
   }
 
-  async send(to: string, subject: string, text: string) {
-    const { message } = await this.composer.sendMail({ from: this.config.from, to, subject, text });
+  async send(options: Pick<SendMailOptions, 'to' | 'subject' | 'text' | 'html' | 'attachments'>) {
+    const { message } = await this.composer.sendMail({ ...options, from: this.config.from });
     const token = await this.authorization.get();
     const response = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
       method: 'POST',

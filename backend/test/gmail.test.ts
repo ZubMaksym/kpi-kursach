@@ -46,7 +46,10 @@ test('Gmail sends MIME over HTTPS and shares token refresh for concurrent reques
   });
 
   await Promise.all([
-    mail.send('guest@example.test', 'Meeting invite', 'Запрошення на зустріч'),
+    mail.send('guest@example.test', 'Meeting invite', 'Запрошення на зустріч', {
+      html: '<a href="https://calendar.google.com/calendar/render?action=TEMPLATE">Додати в Google Calendar</a>',
+      attachments: [{ filename: 'videoconf.ics', content: 'BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n', contentType: 'text/calendar; charset=utf-8' }],
+    }),
     mail.send('account@example.test', 'Password reset', 'Відновлення пароля'),
   ]);
   assert.equal(refreshes, 1);
@@ -55,6 +58,12 @@ test('Gmail sends MIME over HTTPS and shares token refresh for concurrent reques
   assert.ok(messages.some(message => message.includes('To: account@example.test\r\n')));
   assert.ok(messages.every(message => message.includes(`From: ${gmailEnv.GMAIL_FROM}\r\n`)));
   assert.ok(messages.every(message => message.includes('Content-Type: text/plain; charset=utf-8')));
+  const invite = messages.find(message => message.includes('To: guest@example.test\r\n'))!;
+  assert.match(invite, /Content-Type: text\/html/);
+  assert.match(invite, /Content-Disposition: attachment; filename=videoconf\.ics/);
+  assert.match(invite, /Content-Type: text\/calendar; charset=utf-8/);
+  const reset = messages.find(message => message.includes('To: account@example.test\r\n'))!;
+  assert.doesNotMatch(reset, /Content-Disposition: attachment/);
 });
 
 test('Gmail send failure hides provider details and refreshes on the next request after 401', async t => {

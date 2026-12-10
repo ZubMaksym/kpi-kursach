@@ -47,3 +47,5 @@ railway up --service web
 Увімкніть [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com) у Google-проєкті. Авторизуйте окремий OAuth refresh token з дозволом `https://www.googleapis.com/auth/calendar.app.created`. Створіть додатковий календар VideoConfPro через [Calendar API](https://developers.google.com/workspace/calendar/api/v3/reference/calendars/insert).
 
 У змінних сервісу `web` задайте `GOOGLE_CALENDAR_ID` створеного календаря та `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET` і `GOOGLE_CALENDAR_REFRESH_TOKEN`. Заплановані зустрічі додаються до цього календаря на одну годину. Подія містить назву зустрічі, час і посилання на кімнату. Бекенд автоматично оновлює OAuth access token.
+
+Запрошення на заплановану зустріч також містить посилання для додавання події у власний Google Calendar та файл `videoconf.ics` для імпорту в інші календарі.

@@ -9,6 +9,7 @@ import { prismaError, PrismaService } from '../common/prisma';
 import { Settings } from '../common/settings';
 import { TransportEvents } from '../common/transport-events';
 import type { Room } from '../generated/prisma/client';
+import { calendarInvitation } from './calendar-invitation';
 import { CalendarService, type CalendarStatus } from './calendar.service';
 import { LiveKitService } from './livekit.service';
 import { type AdmittedMember, bannedMember, banKey, endedRoom, requireHost, RoomAccess } from './room-access';
@@ -99,8 +100,21 @@ export class RoomService {
     }
     const date = room.scheduledAt ? `\nПочаток (UTC): ${room.scheduledAt.toISOString()}` : '';
     const { inviteUrl } = this.describe(room, userId);
+    const text = `Зустріч: ${room.title}${date}\nПосилання: ${inviteUrl}${passwordLine}`;
+    const subject = 'Запрошення на відеозустріч';
     try {
-      await this.mail.send(input.email, 'Запрошення на відеозустріч', `Зустріч: ${room.title}${date}\nПосилання: ${inviteUrl}${passwordLine}`);
+      if (room.scheduledAt) {
+        const { googleUrl, attachment } = calendarInvitation(room, room.scheduledAt, inviteUrl);
+        const instructions = 'Для інших календарів відкрийте вкладений файл videoconf.ics.';
+        await this.mail.send(input.email, subject, `${text}\n\nДодати в Google Calendar: ${googleUrl}\n${instructions}`, {
+          html: `<p>Зустріч: ${emailHtml(room.title)}<br>Початок (UTC): ${room.scheduledAt.toISOString()}${emailHtml(passwordLine).replace(/\n/g, '<br>')}</p>` +
+            `<p><a href="${emailHtml(inviteUrl)}">Приєднатися до зустрічі</a></p>` +
+            `<p><a href="${emailHtml(googleUrl)}">Додати в Google Calendar</a><br>${instructions}</p>`,
+          attachments: [attachment],
+        });
+      } else {
+        await this.mail.send(input.email, subject, text);
+      }
     } catch (error) {
       this.audit.write('room.invite_failed');
       throw error;
@@ -207,6 +221,10 @@ export class RoomService {
   private inviteUrl(code: string) {
     return new URL(`/rooms/${code}`, this.settings.appUrl).toString();
   }
+}
+
+function emailHtml(value: string) {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 function matchesRoomPassword(hash: string, candidate?: string) {

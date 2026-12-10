@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { GoogleAccessToken } from '../common/google-access-token';
+import { calendarEventEnd } from './calendar-invitation';
 
 export type CalendarStatus = 'synced' | 'disabled' | 'failed';
 
@@ -33,7 +34,7 @@ export class CalendarService {
       summary: room.title,
       location: inviteUrl,
       start: { dateTime: startsAt.toISOString() },
-      end: { dateTime: new Date(startsAt.getTime() + 3600000).toISOString() },
+      end: { dateTime: calendarEventEnd(startsAt).toISOString() },
     });
 
     // A deterministic ID makes a retry safe when the remote response was lost.
