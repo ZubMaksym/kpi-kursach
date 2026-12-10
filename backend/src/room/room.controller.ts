@@ -46,6 +46,12 @@ export class RoomController {
     return this.rooms.list(request.account.user.id);
   }
 
+  @Get('stats')
+  @UseGuards(AccountGuard)
+  stats(@Req() request: AccountRequest) {
+    return this.rooms.stats(request.account.user.id);
+  }
+
   @Get(':code')
   async get(@Param('code') code: string, @Req() request: Request) {
     const account = await this.sessions.readAccount(request);

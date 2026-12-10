@@ -2,6 +2,32 @@ const dateFormat = new Intl.DateTimeFormat('uk-UA', { dateStyle: 'medium', timeS
 const dayFormat = new Intl.DateTimeFormat('uk-UA', { dateStyle: 'medium' });
 const timeFormat = new Intl.DateTimeFormat('uk-UA', { hour: '2-digit', minute: '2-digit' });
 
+export function meetingKindName(kind?: 'meeting' | 'interview') {
+  return kind === 'interview' ? 'Інтерв’ю' : 'Зустріч';
+}
+
+export function meetingRoleName(room: { isHost: boolean; isModerator?: boolean }) {
+  return room.isHost ? 'Організатор' : room.isModerator ? 'Модератор' : 'Учасник';
+}
+
+type MeetingRole = { id: string; isHost: boolean; isModerator?: boolean };
+
+export function canModerateParticipant(actor: MeetingRole, target: MeetingRole) {
+  return actor.id !== target.id && !target.isHost && (actor.isHost || Boolean(actor.isModerator && !target.isModerator));
+}
+
+export function summarizeRoomSchedule(rooms: ReadonlyArray<{ startsAt: string | null; endedAt: string | null }>, now = new Date()) {
+  const today = now.toDateString();
+  const totals = { today: 0, scheduled: 0, quick: 0, completed: 0 };
+  for (const room of rooms) {
+    if (room.startsAt && new Date(room.startsAt).toDateString() === today) totals.today += 1;
+    if (room.endedAt) totals.completed += 1;
+    else if (room.startsAt) totals.scheduled += 1;
+    else totals.quick += 1;
+  }
+  return totals;
+}
+
 export function displayDate(date: string) {
   return dateFormat.format(new Date(date));
 }

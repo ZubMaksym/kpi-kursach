@@ -44,13 +44,14 @@ export const test = base.extend<{ owner: APIRequestContext }>({
 
 export const meeting = { title: 'Командний дзвінок', allowGuests: true, generatePassword: false };
 
-type Letter = { ID: string; To: { Address: string }[] };
+type Letter = { ID: string; Subject: string; To: { Address: string }[] };
 
-export async function readTestMail(client: APIRequestContext, email: string) {
+export async function readTestMail(client: APIRequestContext, email: string, subject?: string) {
   let id: string | undefined;
   await expect.poll(async () => {
     const box = await result(await client.get(`${mailboxApi}/messages`));
-    id = box.messages.find((letter: Letter) => letter.To.some(to => to.Address === email))?.ID;
+    id = box.messages.find((letter: Letter) => letter.To.some(to => to.Address === email)
+      && (!subject || letter.Subject.includes(subject)))?.ID;
     return !!id;
   }).toBe(true);
   const mail = await result(await client.get(`${mailboxApi}/message/${id}`));

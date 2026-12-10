@@ -65,9 +65,10 @@ test('Кабінет · реєстрація, планування, повтор
     await page.getByLabel('Електронна пошта', { exact: true }).fill(email);
     await page.getByLabel('Пароль', { exact: true }).fill(password);
     await page.getByRole('button', { name: 'Увійти в систему' }).click();
-    await expect(page.getByText('Рев’ю проєкту', { exact: true })).toBeVisible();
+    const hostedMeeting = page.getByRole('cell', { name: 'Рев’ю проєкту Організатор', exact: true });
+    await expect(hostedMeeting).toBeVisible();
     await page.reload();
-    await expect(page.getByText('Рев’ю проєкту', { exact: true })).toBeVisible();
+    await expect(hostedMeeting).toBeVisible();
     await assertWidth(page);
     const code = page.getByText(link.split('/').pop()!, { exact: true });
     await expect(code).toBeVisible();

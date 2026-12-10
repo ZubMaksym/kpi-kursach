@@ -10,9 +10,10 @@ import { apiError, errorDetails } from '../common/http-errors';
 import { uuidPattern } from '../common/input';
 import { Settings } from '../common/settings';
 import { type Revocation, TransportEvents } from '../common/transport-events';
+import { AttendanceService } from '../room/attendance.service';
 import { ChatService } from '../room/chat.service';
 import { LiveKitService, type MediaSource } from '../room/livekit.service';
-import { type AdmittedMember, endedRoom, participantState, RoomAccess } from '../room/room-access';
+import { type AdmittedMember, endedRoom, participantState, requireHost, requireModerator, RoomAccess } from '../room/room-access';
 import { RoomService } from '../room/room.service';
 
 type Participant = ReturnType<typeof participantState>;
@@ -20,6 +21,7 @@ type ParticipantFlags = Pick<Participant, 'handRaised' | 'micLocked' | 'cameraLo
 type SocketData = {
   credentials?: ReturnType<RoomAccess['verify']>;
   participant?: Participant;
+  userId?: string | null;
   rate?: { until: number; count: number };
   pending?: number;
   expiry?: NodeJS.Timeout;
@@ -27,6 +29,7 @@ type SocketData = {
 };
 type RoomSocket = Socket<any, any, any, SocketData>;
 type Action = (actor: AdmittedMember) => unknown | Promise<unknown>;
+type Permission = 'participant' | 'moderator' | 'owner';
 
 @WebSocketGateway({ path: '/socket.io', maxHttpBufferSize: 16384, destroyUpgrade: false })
 export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect, OnModuleDestroy {
@@ -42,6 +45,7 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
     private readonly livekit: LiveKitService,
     private readonly audit: Audit,
     private readonly events: TransportEvents,
+    private readonly attendance: AttendanceService,
   ) {}
 
   private readonly broadcastChat = (code: string, message: unknown) => {
@@ -65,6 +69,7 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
       socket.emit(entireRoom ? 'room:ended' : 'room:kicked', {});
       void socket.leave(channel(credentials.code));
       this.access.trackPresence(credentials.code, socket, false);
+      this.attendance.leave(socket);
       this.updateRecording(credentials.code, socket.id, false);
       changed.add(credentials.code);
       setTimeout(() => socket.disconnect(true), 250).unref();
@@ -101,16 +106,22 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
     const credentials = socket.data.credentials!;
     try {
       await this.access.exclusive(credentials.code, async () => {
-        const { room, member, isHost } = await this.access.authorize(credentials);
+        const { room, member, isHost, isModerator } = await this.access.authorize(credentials);
         if (await this.rooms.expireEmpty(room)) throw endedRoom();
         const messages = await this.chat.history(room.id);
         if (!socket.connected || socket.data.revoked) return;
-        socket.data.participant = participantState(room.code, member, isHost);
+        socket.data.participant = participantState(room.code, member, isHost, isModerator);
+        socket.data.userId = member.userId;
         await socket.join(channel(credentials.code));
         if (!this.isInRoom(socket, credentials.code)) return;
         this.access.trackPresence(credentials.code, socket, true);
+        if (member.userId) this.attendance.join(socket, member.userId);
         const expiresAt = Math.min(credentials.expiresAt, member.session?.expiresAt.getTime() ?? Infinity);
         socket.data.expiry = setTimeout(() => socket.disconnect(true), Math.max(0, expiresAt - Date.now())).unref();
+        if (isHost && room.kind === 'interview' && !room.conductedAt) {
+          await this.rooms.markInterviewConducted(room.id).catch(() => this.audit.write('room.interview_checkpoint_failed'));
+        }
+        if (!this.isInRoom(socket, credentials.code)) return;
         socket.emit('room:state', {
           participants: this.participants(credentials.code),
           messages,
@@ -130,6 +141,7 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
     const code = socket.data.credentials?.code;
     if (!code) return;
     this.access.trackPresence(code, socket, false);
+    this.attendance.leave(socket);
     this.updateRecording(code, socket.id, false);
     if (socket.data.participant) this.broadcastParticipants(code);
     this.checkExpiration(code);
@@ -143,7 +155,7 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
 
   @SubscribeMessage('media:state')
   media(@ConnectedSocket() socket: RoomSocket, @MessageBody() input: unknown) {
-    return this.run(socket, false, ({ room, member }) => {
+    return this.run(socket, 'participant', ({ room, member }) => {
       const value = object(input);
       if (typeof value.mic !== 'boolean' || typeof value.camera !== 'boolean') throw malformed();
       Object.assign(socket.data.participant!, {
@@ -158,7 +170,7 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
 
   @SubscribeMessage('chat:send')
   send(@ConnectedSocket() socket: RoomSocket, @MessageBody() input: unknown) {
-    return this.run(socket, false, (actor) => {
+    return this.run(socket, 'participant', (actor) => {
       const text = object(input).text;
       if (typeof text !== 'string' || !text.trim() || [...text.trim()].length > 2000) {
         throw apiError(400, 'INVALID_MESSAGE', 'Messages must contain between 1 and 2000 characters.');
@@ -169,7 +181,7 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
 
   @SubscribeMessage('hand:set')
   hand(@ConnectedSocket() socket: RoomSocket, @MessageBody() input: unknown) {
-    return this.run(socket, false, async ({ room, member }) => {
+    return this.run(socket, 'participant', async ({ room, member }) => {
       const raised = object(input).raised;
       if (typeof raised !== 'boolean') throw malformed();
       const updated = await this.rooms.updateParticipant(room.id, member.id, { handRaised: raised });
@@ -180,7 +192,7 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
 
   @SubscribeMessage('media:request-enable')
   requestEnable(@ConnectedSocket() socket: RoomSocket, @MessageBody() input: unknown) {
-    return this.run(socket, false, async ({ room, member }) => {
+    return this.run(socket, 'participant', async ({ room, member }) => {
       const source = mediaSource(object(input));
       const [locked, requested] = mediaFields(source);
       if (!member[locked] || member[requested]) return;
@@ -192,12 +204,13 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
 
   @SubscribeMessage('moderation:grant-media')
   grantMedia(@ConnectedSocket() socket: RoomSocket, @MessageBody() input: unknown) {
-    return this.run(socket, true, async ({ room }) => {
+    return this.run(socket, 'moderator', async actor => {
+      const { room } = actor;
       const value = object(input);
       const source = mediaSource(value);
       const id = targetId(value);
       if (typeof value.allow !== 'boolean') throw malformed();
-      const target = await this.rooms.findTarget(room.id, id);
+      const target = await this.rooms.findModerationTarget(actor, id);
       const [, requested] = mediaFields(source);
       if (!target[requested] || !this.memberSockets(room.code, id).length) {
         throw apiError(409, 'MEDIA_REQUEST_NOT_FOUND', 'The participant has no pending request for this media source.');
@@ -214,23 +227,23 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
 
   @SubscribeMessage('moderation:mute')
   mute(@ConnectedSocket() socket: RoomSocket, @MessageBody() input: unknown) {
-    return this.run(socket, true, async ({ room }) => {
+    return this.run(socket, 'moderator', async actor => {
       const params = object(input);
       const source = mediaSource(params);
       const id = targetId(params);
-      await this.rooms.findTarget(room.id, id);
-      await this.changeMediaLock(room, id, source, true);
+      await this.rooms.findModerationTarget(actor, id);
+      await this.changeMediaLock(actor.room, id, source, true);
     });
   }
 
   @SubscribeMessage('moderation:mute-all')
   muteAll(@ConnectedSocket() socket: RoomSocket) {
-    return this.run(socket, true, async ({ room }) => {
-      const hosts = await this.rooms.hostIdentities(room);
-      const mediaParticipants = await this.livekit.otherParticipants(room.code, hosts);
-      const ids = new Set(this.participants(room.code).filter(item => !item.isHost).map(({ id }) => id));
-      for (const id of mediaParticipants) ids.add(id);
-      const results = await Promise.allSettled([...ids].map(id => this.changeMediaLock(room, id, 'mic', true)));
+    return this.run(socket, 'moderator', async actor => {
+      const { room } = actor;
+      const mediaParticipants = await this.livekit.participantIdentities(room.code);
+      const ids = new Set([...mediaParticipants, ...this.participants(room.code).map(({ id }) => id)]);
+      const targets = await this.rooms.massMuteTargets(actor, [...ids]);
+      const results = await Promise.allSettled(targets.map(({ id }) => this.changeMediaLock(room, id, 'mic', true)));
       const failure = results.find(result => result.status === 'rejected');
       if (failure) throw failure.reason;
     });
@@ -238,11 +251,12 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
 
   @SubscribeMessage('moderation:request-unmute')
   requestUnmute(@ConnectedSocket() socket: RoomSocket, @MessageBody() input: unknown) {
-    return this.run(socket, true, async ({ room }) => {
+    return this.run(socket, 'moderator', async actor => {
+      const { room } = actor;
       const id = targetId(object(input));
+      const target = await this.rooms.findModerationTarget(actor, id);
       const targets = this.memberSockets(room.code, id);
       if (!targets.length) throw targetMissing();
-      const target = await this.rooms.findTarget(room.id, id);
       if (target.micLocked) await this.changeMediaLock(room, id, 'mic', false);
       for (const target of targets) target.emit('room:unmute-request', {});
     });
@@ -250,17 +264,31 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
 
   @SubscribeMessage('moderation:kick')
   kick(@ConnectedSocket() socket: RoomSocket, @MessageBody() input: unknown) {
-    return this.run(socket, true, actor => this.rooms.kick(actor, targetId(object(input))));
+    return this.run(socket, 'moderator', actor => this.rooms.kick(actor, targetId(object(input))));
+  }
+
+  @SubscribeMessage('moderation:set-moderator')
+  setModerator(@ConnectedSocket() socket: RoomSocket, @MessageBody() input: unknown) {
+    return this.run(socket, 'owner', async actor => {
+      const { targetId: id, enabled } = object(input);
+      if (typeof id !== 'string' || !uuidPattern.test(id) || typeof enabled !== 'boolean') throw malformed();
+      const { code } = actor.room;
+      const userId = await this.rooms.setModerator(actor, id, enabled);
+      for (const peer of this.sockets(code)) {
+        if (peer.data.userId === userId && peer.data.participant) peer.data.participant.isModerator = enabled;
+      }
+      this.broadcastParticipants(code);
+    });
   }
 
   @SubscribeMessage('moderation:end')
   end(@ConnectedSocket() socket: RoomSocket) {
-    return this.run(socket, true, actor => this.rooms.end(actor));
+    return this.run(socket, 'owner', actor => this.rooms.end(actor));
   }
 
   @SubscribeMessage('moderation:recording')
   record(@ConnectedSocket() socket: RoomSocket, @MessageBody() input: unknown) {
-    return this.run(socket, true, ({ room }) => {
+    return this.run(socket, 'owner', ({ room }) => {
       const { recording } = object(input);
       if (typeof recording !== 'boolean') throw malformed();
       this.updateRecording(room.code, socket.id, recording);
@@ -269,7 +297,7 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
 
   @SubscribeMessage('moderation:lock')
   lock(@ConnectedSocket() socket: RoomSocket, @MessageBody() input: unknown) {
-    return this.run(socket, true, async actor => {
+    return this.run(socket, 'owner', async actor => {
       const { locked } = object(input);
       if (typeof locked !== 'boolean') throw malformed();
       await this.rooms.setLocked(actor, locked);
@@ -277,7 +305,7 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
     });
   }
 
-  private async run(socket: RoomSocket, hostOnly: boolean, action: Action) {
+  private async run(socket: RoomSocket, permission: Permission, action: Action) {
     try {
       const credentials = socket.data.credentials;
       if (!credentials) throw notConnected();
@@ -293,7 +321,8 @@ export class SignalingGateway implements OnGatewayInit, OnGatewayConnection, OnG
           this.requireSocketInRoom(socket, credentials.code);
           const actor = await this.access.authorize(credentials);
           this.requireSocketInRoom(socket, credentials.code);
-          if (hostOnly && !actor.isHost) throw apiError(403, 'HOST_REQUIRED', 'Only the organizer can perform this action.');
+          if (permission === 'owner') requireHost(actor.room, actor.member.userId);
+          if (permission === 'moderator') requireModerator(actor);
           await action(actor);
         });
       } finally {

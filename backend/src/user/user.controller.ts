@@ -8,17 +8,17 @@ import { Throttle } from '@nestjs/throttler';
 import * as bcrypt from 'bcrypt';
 import type { Response } from 'express';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as wait } from 'node:timers/promises';
 import sharp from 'sharp';
 import { DeleteProfileInput } from '../auth/auth.dto';
 import { AccountGuard, CheckExpectedAccount } from '../auth/auth.guard';
-import { type AccountRequest, publicUser, SessionService } from '../auth/session.service';
+import { type AccountRequest, publicUser, publicUserSelect, requireAccount, SessionService } from '../auth/session.service';
 import { Audit } from '../common/audit';
 import { ProfileNameInput } from '../common/input';
 import { prismaError, PrismaService } from '../common/prisma';
 import { TransportEvents } from '../common/transport-events';
 
 const avatarLimit = 2 * 1024 * 1024;
-const avatarSelect = { id: true, name: true, email: true, avatarVersion: true };
 
 @Controller('users/me')
 @UseGuards(AccountGuard)
@@ -31,15 +31,15 @@ export class UserController {
   ) {}
 
   @Get()
-  me(@Req() request: AccountRequest) {
-    return publicUser(request.account.user);
+  async me(@Req() request: AccountRequest) {
+    return publicUser(requireAccount(await this.sessions.readAccount(request)).user);
   }
 
   @Patch()
   @CheckExpectedAccount()
   async update(@Req() request: AccountRequest, @Body() input: ProfileNameInput) {
     const user = await this.db.user.update({
-      where: { id: request.account.user.id }, data: { name: input.name }, select: avatarSelect,
+      where: { id: request.account.user.id }, data: { name: input.name }, select: publicUserSelect,
     });
     return publicUser(user);
   }
@@ -63,7 +63,7 @@ export class UserController {
     const user = await this.db.user.update({
       where: { id: request.account.user.id },
       data: { avatar, avatarVersion: randomUUID() },
-      select: avatarSelect,
+      select: publicUserSelect,
     });
     return publicUser(user);
   }
@@ -80,20 +80,36 @@ export class UserController {
       || !await bcrypt.compare(input.password, user.passwordHash)) {
       throw apiError(403, 'INCORRECT_PASSWORD', 'The password is incorrect.');
     }
-    try {
-      const deleted = await this.db.user.delete({
-        where: { id, passwordHash: user.passwordHash },
-        select: { rooms: { select: { code: true } }, sessions: { select: { id: true } } },
-      });
-      for (const { code } of deleted.rooms) this.events.emit('revoked', { code });
-      this.events.emit('revoked', { sessionIds: deleted.sessions.map(({ id }) => id) });
-    } catch (error) {
-      if (prismaError(error, 'P2025')) throw apiError(403, 'INCORRECT_PASSWORD', 'The password is incorrect.');
-      throw error;
-    }
+    const deleted = await this.deleteAccount(id, user.passwordHash);
+    for (const { code } of deleted.rooms) this.events.emit('revoked', { code });
+    this.events.emit('revoked', { sessionIds: deleted.sessions.map(({ id }) => id) });
     this.sessions.clearAccount(response);
     this.audit.write('user.deleted');
     return { ok: true };
+  }
+  private async deleteAccount(id: string, passwordHash: string) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.db.$transaction(async db => {
+          const matches = await db.$queryRaw<{ id: string }[]>`SELECT "id" FROM "User"
+            WHERE "id" = ${id}::uuid AND "passwordHash" = ${passwordHash} FOR UPDATE`;
+          if (!matches.length) throw apiError(403, 'INCORRECT_PASSWORD', 'The password is incorrect.');
+          const sessions = await db.session.findMany({ where: { userId: id }, select: { id: true } });
+          await this.sessions.revokeGrants(sessions.map(({ id }) => id));
+          const { rooms } = await db.user.delete({
+            where: { id }, select: { rooms: { select: { code: true } } },
+          });
+          return { rooms, sessions };
+        });
+      } catch (error) {
+        if (prismaError(error, 'P2025')) throw apiError(403, 'INCORRECT_PASSWORD', 'The password is incorrect.');
+        if (!prismaError(error, 'P2034')) throw error;
+        // Owners deleting accounts together can cascade to the same memberships in opposite order.
+        // PostgreSQL aborted this transaction. Repeating deletion of the same Redis grants is safe.
+        if (attempt === 2) throw apiError(503, 'ACCOUNT_DELETE_BUSY', 'Account deletion is busy. Try again shortly.');
+        await wait(25 * (attempt + 1));
+      }
+    }
   }
 }
 

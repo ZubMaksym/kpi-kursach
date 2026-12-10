@@ -73,6 +73,32 @@ test('Google Calendar перевіряє існуючу подію після н
   assert.deepEqual(methods, ['POST', 'POST', 'GET']);
 });
 
+test('Заміна облікових даних спільного primary не змінює календар видалення', async (t) => {
+  const previous = process.env.GOOGLE_CALENDAR_ID;
+  const previousToken = process.env.GOOGLE_CALENDAR_ACCESS_TOKEN;
+  t.after(() => {
+    if (previous === undefined) delete process.env.GOOGLE_CALENDAR_ID;
+    else process.env.GOOGLE_CALENDAR_ID = previous;
+    if (previousToken === undefined) delete process.env.GOOGLE_CALENDAR_ACCESS_TOKEN;
+    else process.env.GOOGLE_CALENDAR_ACCESS_TOKEN = previousToken;
+  });
+  process.env.GOOGLE_CALENDAR_ID = 'primary';
+  process.env.GOOGLE_CALENDAR_ACCESS_TOKEN = 'original';
+  const original = new CalendarService();
+  const target = (await original.targetFor('user'))!;
+  process.env.GOOGLE_CALENDAR_ACCESS_TOKEN = 'replacement';
+  const replacement = new CalendarService();
+  const fetchMock = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, 'https://www.googleapis.com/calendar/v3/calendars/primary/events/1234');
+    assert.equal(init.method, 'DELETE');
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer original');
+    return new Response(null, { status: 204 });
+  });
+  assert.equal(await original.removeStored('1234', null, target, 'https://conference.test/rooms/test'), true);
+  assert.equal(await replacement.removeStored('1234', null, target, 'https://conference.test/rooms/test'), false);
+  assert.equal(fetchMock.mock.callCount(), 1);
+});
+
 test('Гілки БД і календаря стартують паралельно та компенсують збій БД', async () => {
   const trace: string[] = [];
   const logs: string[] = [];
@@ -89,7 +115,7 @@ test('Гілки БД і календаря стартують паралель�
   };
   let eventId: string | undefined;
   const calendar = {
-    enabled: true,
+    targetFor: async () => ({ calendarId: 'primary', calendarPersonal: true }),
     insert: async ({ id }: { id: string }) => {
       trace.push('calendar');
       eventId = id;
@@ -104,7 +130,7 @@ test('Гілки БД і календаря стартують паралель�
   };
   const access = { exclusive: (_code: string, task: () => Promise<unknown>) => task() };
   const rooms = new RoomService(db as never, { appUrl: new URL('https://conference.test') } as never, access as never, {} as never,
-    calendar as never, {} as never, { write: (event: string) => logs.push(event) } as never, {} as never);
+    calendar as never, {} as never, { write: (event: string) => logs.push(event) } as never, {} as never, {} as never);
   await assert.rejects(rooms.create('test-user', {
     title: 'Зустріч', startsAt: new Date(Date.now() + 3600000).toISOString(),
     allowGuests: true, generatePassword: false,

@@ -2,7 +2,10 @@ import { announceSessionChange } from './session-events';
 import { UiError, httpFallbackCode, localizeError } from './errors';
 export { errorMessage } from './errors';
 
-export type User = { id: string; name: string; email: string; avatarUrl: string | null };
+export type User = { id: string; name: string; email: string; avatarUrl: string | null; emailVerified: boolean };
+export type RoomKind = 'meeting' | 'interview';
+export type RoomStats = { attendedSeconds: number; hostedInterviews: number };
+export type CalendarStatus = { connected: boolean; available: boolean };
 
 export type RoomInfo = {
   code: string;
@@ -13,6 +16,8 @@ export type RoomInfo = {
   allowGuests: boolean;
   hasPassword: boolean;
   isHost: boolean;
+  isModerator?: boolean;
+  kind?: RoomKind;
   inviteUrl: string;
   locked: boolean;
 };
@@ -27,6 +32,8 @@ export type Participant = {
   id: string;
   name: string;
   isHost: boolean;
+  isModerator?: boolean;
+  isGuest?: boolean;
   avatarUrl: string | null;
   mic: boolean;
   camera: boolean;
@@ -158,6 +165,8 @@ export const api = {
   logout: () => sessionMutation(send<Ok>('/auth/logout', {})),
   forgotPassword: (email: string) => send<Ok>('/auth/forgot-password', { email }),
   resetPassword: (token: string, password: string) => sessionMutation(send<Ok>('/auth/reset-password', { token, password })),
+  verifyEmail: (token: string) => sessionMutation(send<Ok>('/auth/verify-email', { token })),
+  resendVerification: (expectedUserId: string) => send<Ok>('/auth/resend-verification', {}, { expectedUserId }),
   currentSession,
   updateProfile: (expectedUserId: string, name: string) => send<User>('/users/me', { name }, { method: 'PATCH', expectedUserId }),
   uploadAvatar: (expectedUserId: string, file: File) =>
@@ -165,8 +174,18 @@ export const api = {
   deleteProfile: (expectedUserId: string, password: string) =>
     sessionMutation(send<Ok>('/users/me', { password }, { method: 'DELETE', expectedUserId })),
   listRooms: (signal?: AbortSignal) => json<RoomInfo[]>('/rooms', { signal }),
+  async roomStats(signal?: AbortSignal) {
+    const stats = await json<RoomStats>('/rooms/stats', { signal });
+    if (!stats || !Number.isSafeInteger(stats.attendedSeconds) || stats.attendedSeconds < 0
+      || !Number.isSafeInteger(stats.hostedInterviews) || stats.hostedInterviews < 0) {
+      throw new ApiError(200, 'The room statistics response is invalid.', 'UNEXPECTED_RESPONSE');
+    }
+    return stats;
+  },
   getRoom: (code: string, signal?: AbortSignal) => json<RoomInfo>(room(code), { signal }),
-  createRoom: (expectedUserId: string, input: { title: string; startsAt?: string; endsAt?: string; allowGuests: boolean; generatePassword: boolean }) =>
+  createRoom: (expectedUserId: string, input: {
+    title: string; kind: RoomKind; startsAt?: string; endsAt?: string; allowGuests: boolean; generatePassword: boolean;
+  }) =>
     send<CreatedRoom>('/rooms', input, { expectedUserId }),
   deleteRoom: (expectedUserId: string, code: string) =>
     json<Ok>(room(code), { method: 'DELETE', headers: { 'X-Expected-User-Id': expectedUserId } }),
@@ -174,6 +193,11 @@ export const api = {
     send<Ok>(`${room(code)}/invite`, { email, password }, { expectedUserId }),
   join: (expectedUserId: string | null, code: string, input: { name?: string; password?: string }, signal?: AbortSignal) =>
     send<Admission>(`${room(code)}/join`, input, { expectedUserId: expectedUserId ?? 'guest', signal }),
+  calendarStatus: (signal?: AbortSignal) => json<CalendarStatus>('/users/me/calendar', { signal }),
+  connectCalendar: (expectedUserId: string, signal?: AbortSignal) =>
+    send<{ url: string }>('/users/me/calendar/connect', {}, { expectedUserId, signal }),
+  disconnectCalendar: (expectedUserId: string, signal?: AbortSignal) =>
+    json<Ok>('/users/me/calendar', { method: 'DELETE', headers: { 'X-Expected-User-Id': expectedUserId }, signal }),
   uploadRoomFile: (code: string, file: File, token: string, signal?: AbortSignal) =>
     upload<Message>(`${room(code)}/files`, file, { Authorization: `Bearer ${token}` }, signal),
   async downloadRoomFile(code: string, id: string, token: string, signal?: AbortSignal) {

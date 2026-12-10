@@ -7,8 +7,9 @@ import { api, errorMessage, isSessionConflict, isUnauthorized } from '@/lib/api'
 import { useAccount } from './account-context';
 import { Modal, PasswordField } from './forms';
 import { Avatar, Notice } from './ui';
+import { ProfileCalendar, ProfileEmailVerification, type CalendarCallback } from './profile-integrations';
 
-export function Profile() {
+export function Profile({ calendar }: { calendar?: CalendarCallback }) {
   const { user, setUser, invalidateSession } = useAccount();
   const [name, setName] = useState(user.name);
   const [file, setFile] = useState<File | null>(null);
@@ -93,6 +94,8 @@ export function Profile() {
           <Upload size={17} /> {savingAvatar ? 'Завантажуємо…' : 'Оновити аватар'}
         </button></div>
       </form>
+      <ProfileEmailVerification key={user.id} />
+      <ProfileCalendar key={`${user.id}:${calendar ?? ''}`} callback={calendar} />
       <div className="actions profile-danger"><button className="button button-danger-outline" onClick={() => setShowDelete(true)}>Видалити профіль</button></div>
     </section>
     {showDelete && <DeleteProfileDialog onClose={() => setShowDelete(false)} />}
