@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowRight, Hash, LogIn } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { api, errorMessage, passwordHint, validNewPassword } from '@/lib/api';
 import { extractRoomCode, roomPath } from '@/lib/presentation';
 import { Brand, Notice, SkipLink } from './ui';
@@ -24,6 +24,8 @@ const actions: Record<Mode, string> = {
   forgot: 'Надіслати посилання',
   reset: 'Зберегти пароль',
 };
+
+const subscribeToFormReadiness = () => () => {};
 
 export function GuestShell({ children, top, gateway }: { children: React.ReactNode; top?: React.ReactNode; gateway?: boolean }) {
   return <>
@@ -69,6 +71,7 @@ function EntryIntro() {
 
 export function AuthScreen({ mode, token, returnTo }: { mode: Mode; token?: string; returnTo?: string }) {
   const router = useRouter();
+  const formReady = useSyncExternalStore(subscribeToFormReadiness, () => true, () => false);
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
@@ -130,25 +133,31 @@ export function AuthScreen({ mode, token, returnTo }: { mode: Mode; token?: stri
   const form = <>
     {missingToken && <Notice>Посилання неповне. Запитайте новий лист для відновлення.</Notice>}
     {status && <Notice success>{status}</Notice>}
-    {!status && !missingToken && <form className="form" method="post" onSubmit={submit} aria-busy={busy} aria-labelledby="account-title">
-      {mode === 'register' && <label className="field">Ім’я
-        <input name="name" className="input" autoComplete="name" maxLength={60} required value={name}
-          onChange={event => setName(event.target.value)} />
-      </label>}
-      {mode !== 'reset' && <label className="field">Електронна пошта
-        <input name="email" className="input" type="email" inputMode="email" autoComplete="email" maxLength={254} required
-          value={email} onChange={event => setEmail(event.target.value)} />
-      </label>}
-      {mode !== 'forgot' && <PasswordField value={password} onChange={value => {
-        setPassword(value);
-        setPasswordInvalid(false);
-      }} label={mode === 'reset' ? 'Новий пароль' : 'Пароль'} hint={newPassword ? passwordHint : undefined}
-        invalid={passwordInvalid} autoComplete={newPassword ? 'new-password' : 'current-password'} />}
-      <Notice>{error}</Notice>
-      <button type="submit" className="button button-primary" disabled={busy}>
-        {busy ? 'Зачекайте…' : actions[mode]} {!busy && <ArrowRight size={18} />}
-      </button>
-    </form>}
+    {!status && !missingToken && <>
+      <noscript><Notice>Увімкніть JavaScript, щоб скористатися формою.</Notice></noscript>
+      <form className="form" method="post" onSubmit={submit} aria-busy={busy || !formReady} aria-labelledby="account-title">
+        <fieldset className="auth-fields form" disabled={!formReady}>
+          {mode === 'register' && <label className="field">Ім’я
+            <input name="name" className="input" autoComplete="name" maxLength={60} required value={name}
+              onChange={event => setName(event.target.value)} />
+          </label>}
+          {mode !== 'reset' && <label className="field">Електронна пошта
+            <input name="email" className="input" type="email" inputMode="email" autoComplete="email" maxLength={254} required
+              value={email} onChange={event => setEmail(event.target.value)} />
+          </label>}
+          {mode !== 'forgot' && <PasswordField value={password} onChange={value => {
+            setPassword(value);
+            setPasswordInvalid(false);
+          }} label={mode === 'reset' ? 'Новий пароль' : 'Пароль'} hint={newPassword ? passwordHint : undefined}
+            invalid={passwordInvalid} autoComplete={newPassword ? 'new-password' : 'current-password'} />}
+          <Notice>{error}</Notice>
+          <button type="submit" className="button button-primary" disabled={busy}>
+            {!formReady ? 'Завантажуємо форму…' : busy ? 'Зачекайте…' : actions[mode]}
+            {formReady && !busy && <ArrowRight size={18} />}
+          </button>
+        </fieldset>
+      </form>
+    </>}
   </>;
 
   if (accountEntry) return <GuestShell gateway top={<>
