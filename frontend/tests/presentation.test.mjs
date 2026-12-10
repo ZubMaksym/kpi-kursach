@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { defaultEndInput, displayMeetingRange, parseLocalDateTime, scheduledEnd } from '../src/lib/presentation.ts';
 
+// Intl.DateTimeFormat captures the default time zone when the module creates its formatters.
 process.env.TZ = 'Europe/Kyiv';
+const { defaultEndInput, displayMeetingRange, parseLocalDateTime, scheduledEnd } = await import('../src/lib/presentation.ts');
 
 test('rejects the skipped hour when Kyiv switches to daylight saving time', () => {
   assert.equal(parseLocalDateTime('2027-03-28T03:30'), null);
