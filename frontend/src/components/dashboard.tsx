@@ -5,12 +5,13 @@ import { usePathname, useRouter } from 'next/navigation';
 import { ArrowDownRight, ArrowRight, Calendar, CalendarPlus, History, House, LogIn, LogOut, Plus, Settings, Video } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage, isSessionConflict, isUnauthorized, sessionChangedMessage, type RoomInfo, type User } from '@/lib/api';
-import { displayDate, displayMeetingRange, roomPath, scheduledEnd } from '@/lib/presentation';
+import { displayDate, displayMeetingRange, meetingKindName, meetingRoleName, roomPath, scheduledEnd } from '@/lib/presentation';
 import { observeSessionRecheck } from '@/lib/session-events';
 import { AccountContext, useAccount } from './account-context';
 import { Avatar, Brand, Loading, Notice, SkipLink } from './ui';
 import { InvitationDialog } from './meeting-forms';
 import { Modal } from './forms';
+import { DashboardStats } from './dashboard-stats';
 
 const navigation = [
   { href: '/dashboard', text: 'Головна', icon: House },
@@ -201,22 +202,16 @@ export function DashboardMeetings({ view }: { view: View }) {
       document.removeEventListener('visibilitychange', visibilityChanged);
       window.removeEventListener('pageshow', visibilityChanged);
     };
-  }, [invalidateSession, retry]);
+  }, [invalidateSession, retry, user.emailVerified]);
 
   const current = (rooms ?? []).filter(room => !room.endedAt).sort((a, b) => (a.startsAt ?? '').localeCompare(b.startsAt ?? ''));
-  const scheduled = current.filter(room => room.startsAt);
   const completed = (rooms ?? []).filter(room => room.endedAt).sort((a, b) => (b.endedAt ?? '').localeCompare(a.endedAt ?? ''));
   const list = view === 'history' ? completed : current;
   const title = view === 'overview' ? 'Кабінет' : view === 'history' ? 'Історія зустрічей' : 'Мої зустрічі';
   const tableTitle = view === 'history' ? 'Завершені зустрічі' : 'Заплановані й відкриті зустрічі';
-  const stats = [
-    { label: 'Заплановано', value: scheduled.length },
-    { label: 'Швидкі зустрічі', value: current.length - scheduled.length },
-    { label: 'Завершено', value: completed.length },
-  ];
 
   async function removeRoom() {
-    if (!removal || removing) return;
+    if (!removal?.room.isHost || removing) return;
     const target = removal.room;
     setRemoving(true);
     setRemovalError('');
@@ -243,11 +238,10 @@ export function DashboardMeetings({ view }: { view: View }) {
         <Link className="button button-outline" href="/dashboard/schedule"><CalendarPlus size={18} /> Запланувати конференцію</Link>
       </div>}
     </header>
-    {view === 'overview' && rooms && <dl className="stats" aria-label="Статистика зустрічей">
-      {stats.map(({ label, value }) => <div className="stat" key={label}>
-        <dt>{label}</dt><dd>{value}</dd>
-      </div>)}
-    </dl>}
+    {view === 'overview' && user.emailVerified === false && <p className="hint">
+      <Link href="/dashboard/profile">Підтвердьте пошту</Link>, щоб бачити запрошення в кабінеті.
+    </p>}
+    {view === 'overview' && <DashboardStats key={user.id} list={rooms} />}
     <section className="section-card meeting-section" aria-labelledby="meetings-title">
       <div className="section-head">
         <h2 id="meetings-title">{tableTitle}</h2>
@@ -262,12 +256,12 @@ export function DashboardMeetings({ view }: { view: View }) {
           <thead><tr><th scope="col">Назва конференції</th><th scope="col">Дата та час</th>
             <th scope="col">Код</th><th scope="col" className="row-actions">Дії</th></tr></thead>
           <tbody>{list.map(room => <tr key={room.code}>
-            <td className="row-label">{room.title}</td>
+            <td className="row-label">{room.title}<div className="hint">{meetingRoleName(room)}</div></td>
             <td data-label="Дата та час">
               {room.startsAt ? displayMeetingRange(room.startsAt, room.endsAt) : 'Швидка зустріч'}
               {view === 'history' && room.endedAt && <div className="hint">Фактичне завершення · {displayDate(room.endedAt)}</div>}
             </td>
-            <td data-label="Код"><code className="room-id">{room.code}</code></td>
+            <td data-label="Код"><code className="room-id">{room.code}</code><div className="hint">{meetingKindName(room.kind)}</div></td>
             <td className="row-actions"><div className="actions actions-end">
               {view !== 'history' && <>
                 {room.isHost && <button className="button button-small button-outline" onClick={event => setInvite({ room, trigger: event.currentTarget })}>Запросити<span className="sr-only"> до {room.title}</span></button>}

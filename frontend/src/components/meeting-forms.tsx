@@ -3,8 +3,8 @@
 import Link from 'next/link';
 import { CalendarPlus, Clipboard, Mail, Video } from 'lucide-react';
 import { useId, useState, type FormEvent } from 'react';
-import { api, errorMessage, isSessionConflict, isUnauthorized, type CreatedRoom, type RoomInfo } from '@/lib/api';
-import { copyText, defaultEndInput, displayDate, displayMeetingRange, parseLocalDateTime, roomPath, scheduledEnd } from '@/lib/presentation';
+import { api, errorMessage, isSessionConflict, isUnauthorized, type CreatedRoom, type RoomInfo, type RoomKind } from '@/lib/api';
+import { copyText, defaultEndInput, displayDate, displayMeetingRange, meetingKindName, parseLocalDateTime, roomPath, scheduledEnd } from '@/lib/presentation';
 import { useAccount } from './account-context';
 import { Modal } from './forms';
 import { Notice } from './ui';
@@ -29,7 +29,7 @@ function Invitation({ room, expectedUserId, password }: { room: RoomInfo; expect
 
   async function sendInvitation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!expectedUserId) return;
+    if (!room.isHost || !expectedUserId) return;
     setError('');
     setStatus('');
     setSending(true);
@@ -85,6 +85,7 @@ export function MeetingForm({ scheduled }: { scheduled: boolean }) {
   const startErrorId = useId();
   const endErrorId = useId();
   const [title, setTitle] = useState(scheduled ? '' : 'Швидка зустріч');
+  const [kind, setKind] = useState<RoomKind>('meeting');
   const [startsAt, setStartsAt] = useState('');
   const [endDraft, setEndDraft] = useState<string | null>(null);
   const [allowGuests, setAllowGuests] = useState(!scheduled);
@@ -127,6 +128,7 @@ export function MeetingForm({ scheduled }: { scheduled: boolean }) {
     try {
       setCreated(await api.createRoom(user.id, {
         title: title.trim(),
+        kind,
         startsAt: start?.toISOString(),
         endsAt: end?.toISOString(),
         allowGuests,
@@ -146,6 +148,7 @@ export function MeetingForm({ scheduled }: { scheduled: boolean }) {
     </header>
     <section className="section-card form-card">
       <ul className="info-list">
+        <li><span>Тип зустрічі</span><strong>{meetingKindName(created.kind ?? kind)}</strong></li>
         <li><span>Код кімнати</span><code className="room-id">{created.code}</code></li>
         {created.startsAt && <li><span>Початок</span><strong>{displayDate(created.startsAt)}</strong></li>}
         {created.startsAt && <li><span>Завершення</span><strong>{displayDate(scheduledEnd(created.startsAt, created.endsAt))}</strong></li>}
@@ -169,6 +172,13 @@ export function MeetingForm({ scheduled }: { scheduled: boolean }) {
         <label className="field">Назва конференції
           <input name="title" className="input" required maxLength={120} value={title}
             onChange={event => setTitle(event.target.value)} />
+        </label>
+        <label className="field">Тип зустрічі
+          <select name="kind" className="input" value={kind}
+            onChange={event => setKind(event.target.value === 'interview' ? 'interview' : 'meeting')}>
+            <option value="meeting">Зустріч</option>
+            <option value="interview">Інтерв’ю</option>
+          </select>
         </label>
         {scheduled && <>
           <div className="meeting-time-fields">

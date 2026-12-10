@@ -3,7 +3,10 @@ import { test } from 'node:test';
 
 // Intl.DateTimeFormat captures the default time zone when the module creates its formatters.
 process.env.TZ = 'Europe/Kyiv';
-const { defaultEndInput, displayMeetingRange, parseLocalDateTime, scheduledEnd } = await import('../src/lib/presentation.ts');
+const {
+  canModerateParticipant, defaultEndInput, displayMeetingRange, meetingRoleName, parseLocalDateTime, scheduledEnd,
+  summarizeRoomSchedule,
+} = await import('../src/lib/presentation.ts');
 
 test('rejects the skipped hour when Kyiv switches to daylight saving time', () => {
   assert.equal(parseLocalDateTime('2027-03-28T03:30'), null);
@@ -33,4 +36,29 @@ test('shows both scheduled times and keeps one elapsed hour for legacy meetings'
   assert.match(displayMeetingRange(start, explicitEnd), /23:45.+00:30/u);
   assert.match(displayMeetingRange(start, explicitEnd), /13 квіт\..+14 квіт\./u);
   assert.match(displayMeetingRange('2027-04-13T15:15:00.000Z', '2027-04-13T16:45:00.000Z'), /13 квіт\..+18:15–19:45/u);
+});
+
+test('keeps room roles distinct and limits delegated moderation to ordinary participants', () => {
+  const host = { id: 'host', isHost: true, isModerator: false };
+  const delegate = { id: 'delegate', isHost: false, isModerator: true };
+  const otherDelegate = { ...delegate, id: 'other' };
+  const participant = { id: 'guest', isHost: false };
+  assert.equal(meetingRoleName(delegate), 'Модератор');
+  assert.equal(meetingRoleName(host), 'Організатор');
+  assert.equal(canModerateParticipant(host, delegate), true);
+  assert.equal(canModerateParticipant(delegate, participant), true);
+  assert.equal(canModerateParticipant(delegate, delegate), false);
+  assert.equal(canModerateParticipant(delegate, host), false);
+  assert.equal(canModerateParticipant(delegate, otherDelegate), false);
+  assert.equal(canModerateParticipant(participant, delegate), false);
+});
+
+test('uses local midnight for the schedule count and keeps the existing status totals', () => {
+  const totals = summarizeRoomSchedule([
+    { startsAt: '2027-06-02T21:05:00Z', endedAt: '2027-06-02T21:55:00Z' },
+    { startsAt: '2027-06-03T20:59:00Z', endedAt: null },
+    { startsAt: '2027-06-03T21:00:00Z', endedAt: null },
+    { startsAt: null, endedAt: null },
+  ], new Date('2027-06-03T04:00:00Z'));
+  assert.deepEqual(totals, { today: 2, scheduled: 2, quick: 1, completed: 1 });
 });

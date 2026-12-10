@@ -9,6 +9,15 @@ datasource db {
   provider = "postgresql"
 }
 
+model AuditEntry {
+  id         BigInt   @id @default(autoincrement())
+  occurredAt DateTime
+  event      String   @db.VarChar(64)
+  status     Int?
+
+  @@index([occurredAt])
+}
+
 model User {
   id            String          @id @default(uuid()) @db.Uuid
   email         String          @unique @db.VarChar(254)
@@ -20,8 +29,14 @@ model User {
   createdAt     DateTime        @default(now())
   sessions      Session[]
   resets        PasswordReset[]
+  emailVerifiedAt DateTime?
+  emailVerification EmailVerification?
   rooms         Room[]
   memberships   RoomMember[]
+  roomModeratorRoles RoomModerator[]
+  attendanceIntervals AttendanceInterval[]
+  calendarConnection CalendarConnection?
+  calendarOAuthState CalendarOAuthState?
 }
 
 model Session {
@@ -34,6 +49,22 @@ model Session {
   @@index([userId, expiresAt])
 }
 
+model RevokedSession {
+  id        String   @id @db.Uuid
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
+
+model EmailVerification {
+  userId    String   @id @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  digest    String   @unique @db.Char(64)
+  sentAt    DateTime
+  expiresAt DateTime
+  usedAt    DateTime?
+}
+
 model PasswordReset {
   digest    String    @id @db.Char(64)
   userId    String    @db.Uuid
@@ -44,10 +75,16 @@ model PasswordReset {
   @@index([userId, expiresAt])
 }
 
+enum RoomKind {
+  meeting
+  interview
+}
+
 model Room {
   id              String        @id @default(uuid()) @db.Uuid
   code            String        @unique @db.VarChar(32)
   title           String        @db.VarChar(120)
+  kind            RoomKind      @default(meeting)
   ownerId         String        @db.Uuid
   owner           User          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   allowGuests     Boolean
@@ -57,16 +94,52 @@ model Room {
   recording       Boolean       @default(false) @ignore
   calendarStatus  String        @default("disabled")
   calendarEventId String?
+  calendarId      String?
+  calendarPersonal Boolean       @default(false)
   scheduledAt     DateTime?
   endsAt          DateTime?
   endedAt         DateTime?
+  /// First live organizer connection for an interview.
+  conductedAt     DateTime?
   createdAt       DateTime      @default(now())
   members         RoomMember[]
   messages        ChatMessage[]
   bans            RoomBan[]
+  moderators      RoomModerator[]
+  invitations     RoomInvitation[]
 
   @@index([ownerId, scheduledAt])
   @@index([endedAt, endsAt])
+}
+
+model RoomModerator {
+  roomId String @db.Uuid
+  userId String @db.Uuid
+  room   Room   @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([roomId, userId])
+  @@index([userId])
+}
+
+model RoomInvitation {
+  roomId String   @db.Uuid
+  email  String   @db.VarChar(254)
+  sentAt DateTime @default(now())
+  room   Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@id([roomId, email])
+  @@index([email])
+}
+
+model AttendanceInterval {
+  id            String   @id @db.Uuid
+  userId        String   @db.Uuid
+  startedAt     DateTime
+  observedUntil DateTime
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }
 
 model RoomMember {
@@ -96,6 +169,9 @@ model RoomCleanup {
   roomId        String   @db.Uuid
   mediaPending  Boolean
   calendarPending Boolean
+  calendarId      String?
+  calendarOwnerId String? @db.Uuid
+  calendarPersonal Boolean @default(false)
   retryAt       DateTime @default(now())
 
   @@index([retryAt])
@@ -123,4 +199,20 @@ model ChatMessage {
   createdAt  DateTime   @default(now())
 
   @@index([roomId, createdAt, id])
+}
+
+model CalendarConnection {
+  userId       String @id @db.Uuid
+  user         User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  calendarId   String
+  encryptedRefreshToken String @map("refreshToken")
+}
+
+model CalendarOAuthState {
+  userId    String   @id @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessionId String   @db.Uuid
+  digest    String   @db.Char(64)
+  expiresAt DateTime
+  usedAt    DateTime?
 }

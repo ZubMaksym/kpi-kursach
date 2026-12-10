@@ -1,11 +1,12 @@
 import { apiError } from '../common/http-errors';
-import { Body, Controller, Get, HttpCode, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { SkipThrottle, Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { EmailInput } from '../common/input';
-import { LoginInput, RegisterInput, ResetInput } from './auth.dto';
+import { LoginInput, RegisterInput, ResetInput, VerificationInput } from './auth.dto';
 import { AuthService } from './auth.service';
-import { SessionService } from './session.service';
+import { AccountGuard, assertExpectedAccount, CheckExpectedAccount } from './auth.guard';
+import { type AccountRequest, SessionService } from './session.service';
 
 @Controller('auth')
 export class AuthController {
@@ -38,8 +39,28 @@ export class AuthController {
   @Post('logout')
   @HttpCode(200)
   async logout(@Req() request: Request, @Res({ passthrough: true }) response: Response) {
-    await this.auth.logout(await this.sessions.readAccount(request));
+    const account = await this.sessions.readIdentity(request);
+    assertExpectedAccount(request, account);
+    await this.auth.logout(account);
     this.sessions.clearAccount(response);
+    return { ok: true };
+  }
+
+  @Post('verify-email')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  async verifyEmail(@Body() input: VerificationInput) {
+    await this.auth.verifyEmail(input.token);
+    return { ok: true };
+  }
+
+  @Post('resend-verification')
+  @HttpCode(200)
+  @UseGuards(AccountGuard)
+  @CheckExpectedAccount()
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  async resendVerification(@Req() request: AccountRequest) {
+    await this.auth.resendVerification(request.account.user.id);
     return { ok: true };
   }
 

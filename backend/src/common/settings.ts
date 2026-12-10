@@ -4,6 +4,7 @@ import { Global, Injectable, Module } from '@nestjs/common';
 export class Settings {
   readonly databaseUrl = required('DATABASE_URL');
   readonly jwtSecret = required('JWT_SECRET', 32);
+  readonly authRedisUrl = process.env.AUTH_REDIS_URL;
   readonly appUrl = new URL(required('APP_URL'));
   readonly livekitUrl = new URL(required('LIVEKIT_URL'));
   readonly livekitPublicUrl = new URL(required('LIVEKIT_PUBLIC_URL'));
