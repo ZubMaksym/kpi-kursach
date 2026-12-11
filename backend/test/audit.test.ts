@@ -4,9 +4,9 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { Audit } from '../src/common/audit';
-import type { PrismaService } from '../src/common/prisma';
-import type { Settings } from '../src/common/settings';
+import { Audit } from '../src/audit/audit.service';
+import type { PrismaService } from '../src/database/prisma.service';
+import type { Settings } from '../src/config/settings';
 
 test('audit drains SQL batches and preserves the file when one batch fails', async t => {
   const logDir = await mkdtemp(join(tmpdir(), 'conference-audit-'));
