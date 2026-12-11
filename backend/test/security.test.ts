@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import sharp from 'sharp';
-import { checkPassword } from '../src/common/input';
-import { normalizeAvatar } from '../src/user/user.controller';
+import { checkPassword } from '../src/iam/password-policy';
+import { normalizeAvatar } from '../src/modules/users/avatar';
 
 test('Валідація парольної фрази враховує байти bcrypt', () => {
   assert.doesNotThrow(() => checkPassword('Пароль123!'));
