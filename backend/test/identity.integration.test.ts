@@ -9,15 +9,17 @@ import { NestFactory } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import { createClient } from 'redis';
 import type { Request } from 'express';
-import { AuthModule } from '../src/auth/auth.module';
-import { accountCookie, SessionService } from '../src/auth/session.service';
-import { Audit, AuditModule } from '../src/common/audit';
-import { HttpErrors } from '../src/common/http-errors';
-import { Mail } from '../src/common/mail';
-import { PrismaModule, PrismaService } from '../src/common/prisma';
-import { SettingsModule } from '../src/common/settings';
-import { TransportEventsModule } from '../src/common/transport-events';
-import { UserModule } from '../src/user/user.module';
+import { AuthModule } from '../src/iam/auth.module';
+import { accountCookie, SessionService } from '../src/iam/session.service';
+import { Audit } from '../src/audit/audit.service';
+import { AuditModule } from '../src/audit/audit.module';
+import { HttpErrors } from '../src/common/filters/http-errors.filter';
+import { Mail } from '../src/integrations/mail/mail.service';
+import { PrismaModule } from '../src/database/prisma.module';
+import { PrismaService } from '../src/database/prisma.service';
+import { SettingsModule } from '../src/config/settings.module';
+import { TransportEventsModule } from '../src/common/events/transport-events.module';
+import { UserModule } from '../src/modules/users/user.module';
 
 @Module({ imports: [SettingsModule, PrismaModule, AuditModule, TransportEventsModule, AuthModule, UserModule] })
 class IdentityTestModule {}

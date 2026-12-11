@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CalendarService } from '../src/room/calendar.service';
-import { RoomService } from '../src/room/room.service';
+import { CalendarService } from '../src/modules/rooms/calendar/calendar.service';
+import { RoomService } from '../src/modules/rooms/room.service';
 
 test('Google Calendar оновлює відхилений OAuth токен і використовує новий для компенсації', async t => {
   const config = {

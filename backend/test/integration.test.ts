@@ -10,10 +10,10 @@ import sharp from 'sharp';
 import { NestFactory } from '@nestjs/core';
 import { io, type Socket } from 'socket.io-client';
 import { AppModule } from '../src/app.module';
-import { PrismaService } from '../src/common/prisma';
+import { PrismaService } from '../src/database/prisma.service';
 import { configureApp } from '../src/main';
-import { RoomAccess } from '../src/room/room-access';
-import { RoomService } from '../src/room/room.service';
+import { RoomAccess } from '../src/modules/rooms/room-access';
+import { RoomService } from '../src/modules/rooms/room.service';
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const appOrigin = 'http://localhost:3001';

@@ -4,16 +4,16 @@
 
 | Вимога | Варіанти використання | Реалізація | Перевірка |
 | --- | --- | --- | --- |
-| FR-1 | UC-01, UC-02 | [Auth](../backend/src/auth), перевірка підпису й відкликання | [Обліковий запис](../e2e/specs/account.spec.ts), [шлюз](../e2e/specs/gateway.spec.ts) |
+| FR-1 | UC-01, UC-02 | [Auth](../backend/src/iam), перевірка підпису й відкликання | [Обліковий запис](../e2e/specs/account.spec.ts), [шлюз](../e2e/specs/gateway.spec.ts) |
 | FR-2 | UC-01 | [Реєстрація й перевірка вводу](../frontend/src/components/auth.tsx), bcrypt | [Кабінет](../e2e/specs/dashboard.spec.ts) |
-| FR-3 | UC-02 | [Вхід і вихід](../backend/src/auth/auth.service.ts), захищений кабінет | [Кабінет](../e2e/specs/dashboard.spec.ts) |
-| FR-4 | UC-03, UC-04 | [Кімнати](../backend/src/room/room.service.ts), [доступ](../backend/src/room/room-access.ts) | [Доступ та ізоляція](../e2e/specs/signaling.spec.ts) |
+| FR-3 | UC-02 | [Вхід і вихід](../backend/src/iam/auth.service.ts), захищений кабінет | [Кабінет](../e2e/specs/dashboard.spec.ts) |
+| FR-4 | UC-03, UC-04 | [Кімнати](../backend/src/modules/rooms/room.service.ts), [доступ](../backend/src/modules/rooms/room-access.ts) | [Доступ та ізоляція](../e2e/specs/signaling.spec.ts) |
 | FR-5 | UC-03 | [Планування й запрошення](../frontend/src/components/meeting-forms.tsx), генерація унікального коду та опційного пароля | [Планування та SMTP](../e2e/specs/account.spec.ts) |
 | FR-6 | UC-04 | [Вхід гостя або власника акаунта](../frontend/src/components/room/entry.tsx), перевірки пароля, часу й блокування | [Сигналінг](../e2e/specs/signaling.spec.ts) |
-| FR-7 | UC-05, UC-06 | [Шлюз SDP/ICE](../backend/src/signaling/livekit-relay.ts), [LiveKit](../backend/src/room/livekit.service.ts) | [15 WebRTC-підключень](../e2e/specs/media.spec.ts) |
+| FR-7 | UC-05, UC-06 | [Шлюз SDP/ICE](../backend/src/modules/signaling/livekit-relay.ts), [LiveKit](../backend/src/modules/rooms/livekit.service.ts) | [15 WebRTC-підключень](../e2e/specs/media.spec.ts) |
 | FR-8 | UC-05 | [Вибір пристроїв](../frontend/src/components/room/devices.tsx), [керування потоками](../frontend/src/components/room/use-livekit.ts) | [Дзвінок у двох сесіях](../e2e/specs/call.spec.ts) |
 | FR-9 | UC-06 | За уточненням замовника камера може залишатися ввімкненою під час демонстрації. [Демонстрація екрана й сітка відео](../frontend/src/components/room/video-grid.tsx) | [Дзвінок](../e2e/specs/call.spec.ts) |
-| FR-10, FR-11 | UC-07 | [Панель учасників](../frontend/src/components/room/moderation.tsx), [серверні команди](../backend/src/signaling/signaling.gateway.ts) | [Повноваження](../e2e/specs/signaling.spec.ts), [дії модератора](../e2e/specs/call.spec.ts), [делегування ролі](../e2e/specs/moderator-roles.spec.ts) |
+| FR-10, FR-11 | UC-07 | [Панель учасників](../frontend/src/components/room/moderation.tsx), [серверні команди](../backend/src/modules/signaling/signaling.gateway.ts) | [Повноваження](../e2e/specs/signaling.spec.ts), [дії модератора](../e2e/specs/call.spec.ts), [делегування ролі](../e2e/specs/moderator-roles.spec.ts) |
 
 ## Бізнес-процеси
 
@@ -23,13 +23,13 @@
 
 **Рис. 1.3. Активна конференція.** Після перевірки доступу клієнт отримує окремі токени кімнати та медіасервера. Під час кожного підключення Socket.IO надходять склад, історія чату, стан запису й блокування. Організатор має права модератора й може делегувати їх зареєстрованому учаснику. Делегована роль діє й після повторного входу. Інші модератори та організатор захищені від видалення. Він може вимкнути звук або камеру, попросити ввімкнути мікрофон, заблокувати вхід, видалити учасника або завершити кімнату для всіх. Учасник сам підтверджує ввімкнення мікрофона. Вихід однієї особи й завершення всієї кімнати — різні операції.
 
-**Рис. 2.1, 4.2 та ТЗ 4.1.4.** Кабінет показує власні зустрічі, зустрічі з делегованою роллю й запрошення на підтверджену адресу. Він також показує години участі, кількість завершених інтерв’ю, у яких організатор побував, і кількість його локальних записів у поточному браузері. [Перевірки кабінету](../e2e/specs/invited-dashboard.spec.ts) [Запис](../frontend/src/lib/conference-recording.ts) формує відео й мікс звуку локально. [Чат](../backend/src/room/chat.service.ts) зберігає ім’я, час, повідомлення та вкладення в PostgreSQL. Файл завантажується через авторизований REST-запит із перевіркою належності до кімнати. Через WebSocket передаються тільки метадані вкладення.
+**Рис. 2.1, 4.2 та ТЗ 4.1.4.** Кабінет показує власні зустрічі, зустрічі з делегованою роллю й запрошення на підтверджену адресу. Він також показує години участі, кількість завершених інтерв’ю, у яких організатор побував, і кількість його локальних записів у поточному браузері. [Перевірки кабінету](../e2e/specs/invited-dashboard.spec.ts) [Запис](../frontend/src/lib/conference-recording.ts) формує відео й мікс звуку локально. [Чат](../backend/src/modules/rooms/chat.service.ts) зберігає ім’я, час, повідомлення та вкладення в PostgreSQL. Файл завантажується через авторизований REST-запит із перевіркою належності до кімнати. Через WebSocket передаються тільки метадані вкладення.
 
 ## Рівні C4
 
 - **Рис. 3.1.** Користувач взаємодіє з платформою через браузер. Зовнішні залежності — SMTP і Google Calendar API. Для локального запуску Mailpit приймає листи без зовнішньої доставки.
 - **Рис. 3.2.** [Docker Compose](../docker-compose.yml) розділяє клієнт, шлюз, Core API, SFU, БД та поштову скриньку. Nginx приймає HTTPS/WSS і ретранслює ICE TCP/UDP через stream. Клієнт не має прямого доступу до порту керування SFU або PostgreSQL. Транспорт медіа захищено DTLS-SRTP. Для Railway передбачено окремі сервіси шлюзу, клієнта та ядра. [Конфігурація Railway](railway.md)
-- **Рис. 3.3.** Auth, User, Room і Signaling взаємодіють із БД через [PrismaService](../backend/src/common/prisma.ts). Signaling Gateway обробляє події чатів і модерації, а LiveKitRelay передає службовий трафік WebRTC на SFU після перевірки доступу. Сервер керує публікаціями учасників через LiveKit Server SDK. Службові події записуються в PostgreSQL (`AuditEntry`) і в `backend.log`.
+- **Рис. 3.3.** Auth, User, Room і Signaling взаємодіють із БД через [PrismaService](../backend/src/database/prisma.service.ts). Signaling Gateway обробляє події чатів і модерації, а LiveKitRelay передає службовий трафік WebRTC на SFU після перевірки доступу. Сервер керує публікаціями учасників через LiveKit Server SDK. Службові події записуються в PostgreSQL (`AuditEntry`) і в `backend.log`.
 
 ## Умови перевірки
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { Mail } from '../src/common/mail';
+import { Mail } from '../src/integrations/mail/mail.service';
 
 const gmailEnv = {
   GMAIL_FROM: 'VideoConfPro <sender@example.test>',
