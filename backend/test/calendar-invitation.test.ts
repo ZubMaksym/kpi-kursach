@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { calendarInvitation } from '../src/room/calendar-invitation';
+import { calendarInvitation } from '../src/modules/rooms/calendar/calendar-invitation';
 
 test('календарне запрошення зберігає UTC, посилання та безпечно кодує назву', () => {
   const title = `Нарада, план; \\ Q2\r\nATTENDEE:bad@example.test ${'📅'.repeat(24)}`;
